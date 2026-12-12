@@ -13,6 +13,8 @@ package codexapp
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -60,10 +62,30 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// RPCError is a JSON-RPC error answer from the server, as Client.Call returns
+// it (wrapped), so callers can read the code with errors.As.
+type RPCError struct {
+	Code    int
+	Message string
+}
+
+func (e *RPCError) Error() string { return fmt.Sprintf("rpc error %d: %s", e.Code, e.Message) }
+
+// Typed failures of ResumeThread, for errors.Is.
+var (
+	// ErrThreadNotFound: the server has no saved thread with that id.
+	ErrThreadNotFound = errors.New("codex thread not found")
+	// ErrResumeUnsupported: the server does not implement thread/resume (an
+	// older codex).
+	ErrResumeUnsupported = errors.New("codex app-server does not support thread/resume")
+)
+
 const (
 	methodInitialize    = "initialize"
 	methodInitialized   = "initialized"
 	methodThreadStart   = "thread/start"
+	methodThreadResume  = "thread/resume"
+	methodTurnsList     = "thread/turns/list"
 	methodTurnStart     = "turn/start"
 	methodTurnInterrupt = "turn/interrupt"
 

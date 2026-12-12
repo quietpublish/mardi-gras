@@ -153,7 +153,7 @@ func TestStartSessionSendsThreadSettings(t *testing.T) {
 	ts := p.expect("thread/start")
 	params, _ := ts["params"].(map[string]any)
 	cfg, _ := params["config"].(map[string]any)
-	if params["approvalsReviewer"] != "user" || cfg["approvals_reviewer"] != "user" || params["sandbox"] != "workspace-write" || params["ephemeral"] != true {
+	if params["approvalsReviewer"] != "user" || cfg["approvals_reviewer"] != "user" || params["sandbox"] != "workspace-write" || params["ephemeral"] == true {
 		t.Fatalf("thread/start params = %v", params)
 	}
 	p.respond(ts["id"], map[string]any{"thread": map[string]any{"id": "thread-1"}, "approvalPolicy": "on-request", "approvalsReviewer": "user"})

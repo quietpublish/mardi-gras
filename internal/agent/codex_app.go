@@ -19,6 +19,10 @@ type CodexAppHandle struct {
 	transport *codexapp.SubprocessTransport
 	client    *codexapp.Client
 	session   *codexapp.Session
+	// threadID is the thread replies run on: set when the handle resumes a
+	// thread, which has no session until its first turn.
+	threadID string
+	history  []codexapp.CodexEvent
 
 	closeOnce sync.Once
 	closeErr  error
@@ -27,6 +31,18 @@ type CodexAppHandle struct {
 // Session returns the most recent codexapp.Session attached to this handle.
 // After Reply rotates the session, Session() returns the new one.
 func (h *CodexAppHandle) Session() *codexapp.Session { return h.session }
+
+// ThreadID is the codex thread this handle runs, once it has one.
+func (h *CodexAppHandle) ThreadID() string {
+	if h.session != nil {
+		return h.session.ThreadID()
+	}
+	return h.threadID
+}
+
+// History returns the earlier turns of a resumed thread as transcript events
+// (nil for a new thread).
+func (h *CodexAppHandle) History() []codexapp.CodexEvent { return h.history }
 
 // ServerRequests returns the client's server-initiated request channel (codex
 // approval prompts). The channel is stable across Reply session rotation since it
@@ -63,10 +79,7 @@ func (h *CodexAppHandle) Reply(ctx context.Context, prompt string) (*codexapp.Se
 	if h.client == nil {
 		return nil, errors.New("agent: CodexAppHandle has no client (already closed?)")
 	}
-	threadID := ""
-	if h.session != nil {
-		threadID = h.session.ThreadID()
-	}
+	threadID := h.ThreadID()
 	if threadID == "" {
 		return nil, errors.New("agent: cannot Reply — original session has no threadID yet")
 	}
@@ -104,8 +117,13 @@ func (h *CodexAppHandle) StderrTail(n int) []string {
 
 // LaunchCodexAppOptions controls how an in-app codex session is launched.
 type LaunchCodexAppOptions struct {
-	// Prompt is the initial user prompt. Required.
+	// Prompt is the initial user prompt. Required unless ResumeThreadID is
+	// set; when both are, the prompt runs as the next turn of the thread.
 	Prompt string
+	// ResumeThreadID re-attaches to a saved codex thread instead of starting
+	// a new one, under the same reviewer and policy rules as a new launch.
+	// The thread's earlier turns come back from the handle's History.
+	ResumeThreadID string
 	// ProjectDir is the working directory for the subprocess and the codex
 	// session's cwd argument.
 	ProjectDir string
@@ -147,7 +165,7 @@ var codexTransportFactory = func(opts LaunchCodexAppOptions) (codexapp.Transport
 // codex (see codexCommand). If neither is there the call returns
 // ErrCodexUnavailable so callers can fall back to the tmux path.
 func LaunchCodexApp(ctx context.Context, opts LaunchCodexAppOptions) (*CodexAppHandle, error) {
-	if strings.TrimSpace(opts.Prompt) == "" {
+	if strings.TrimSpace(opts.Prompt) == "" && opts.ResumeThreadID == "" {
 		return nil, errors.New("agent: LaunchCodexApp requires a prompt")
 	}
 
@@ -181,18 +199,36 @@ func LaunchCodexApp(ctx context.Context, opts LaunchCodexAppOptions) (*CodexAppH
 		approval = "never"
 	}
 
-	// Detach the session from the caller's ctx. mg's launch path defer-cancels
-	// the launch ctx once LaunchCodexApp returns, which would kill the
-	// session before any event flows. Cancellation is via CodexAppHandle.Close.
-	session, err := client.StartSession(context.Background(), codexapp.SessionOptions{
+	sessionOpts := codexapp.SessionOptions{
 		Prompt:         opts.Prompt,
 		Cwd:            opts.ProjectDir,
 		Sandbox:        sandbox,
 		ApprovalPolicy: approval,
 		Model:          opts.Model,
-		// StartSession fails closed when the server applies another reviewer.
+		// The session fails closed when the server applies another reviewer.
 		ApprovalsReviewer: approvalsReviewer(approval),
-	})
+	}
+
+	if opts.ResumeThreadID != "" {
+		info, history, err := client.ResumeThread(ctx, opts.ResumeThreadID, sessionOpts)
+		if err != nil {
+			_ = client.Close()
+			return nil, fmt.Errorf("resume codex thread: %w", err)
+		}
+		h := &CodexAppHandle{transport: subproc, client: client, threadID: info.ID, history: history}
+		if strings.TrimSpace(opts.Prompt) != "" {
+			if _, err := h.Reply(ctx, opts.Prompt); err != nil {
+				_ = client.Close()
+				return nil, err
+			}
+		}
+		return h, nil
+	}
+
+	// Detach the session from the caller's ctx. mg's launch path defer-cancels
+	// the launch ctx once LaunchCodexApp returns, which would kill the
+	// session before any event flows. Cancellation is via CodexAppHandle.Close.
+	session, err := client.StartSession(context.Background(), sessionOpts)
 	if err != nil {
 		_ = client.Close()
 		return nil, fmt.Errorf("start codex session: %w", err)

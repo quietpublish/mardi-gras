@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,6 +37,8 @@ type ThreadInfo struct {
 	ApprovalPolicy    string
 	ApprovalsReviewer string
 	Cwd               string
+
+	turnsCursor string // thread/resume: cursor for a paginated thread's history
 }
 
 // Session is one turn on a thread: it streams the turn's events and ends
@@ -104,9 +107,25 @@ func (c *Client) StartReplySession(ctx context.Context, threadID, prompt string)
 }
 
 // StartThread sends thread/start and reports what the server applied. The
-// thread is ephemeral: nothing is written to ~/.codex for mg's sessions.
+// thread is persisted (codex writes it under CODEX_HOME), so it can be
+// resumed later with ResumeThread.
 func (c *Client) StartThread(ctx context.Context, opts SessionOptions) (ThreadInfo, error) {
-	params := map[string]any{"ephemeral": true, "serviceName": clientName}
+	params := threadParams(opts)
+	params["serviceName"] = clientName
+	raw, err := c.Call(ctx, methodThreadStart, params)
+	if err != nil {
+		return ThreadInfo{}, fmt.Errorf("thread/start: %w", err)
+	}
+	info, _, err := decodeThread(raw)
+	if err != nil {
+		return ThreadInfo{}, fmt.Errorf("thread/start: %w", err)
+	}
+	return info, nil
+}
+
+// threadParams are the settings shared by thread/start and thread/resume.
+func threadParams(opts SessionOptions) map[string]any {
+	params := map[string]any{}
 	set := func(k, v string) {
 		if v != "" {
 			params[k] = v
@@ -127,28 +146,153 @@ func (c *Client) StartThread(ctx context.Context, opts SessionOptions) (ThreadIn
 	if len(config) > 0 {
 		params["config"] = config
 	}
+	return params
+}
 
-	raw, err := c.Call(ctx, methodThreadStart, params)
-	if err != nil {
-		return ThreadInfo{}, fmt.Errorf("thread/start: %w", err)
-	}
+// historyTurn is one turn of a thread's saved history.
+type historyTurn struct {
+	ID     string            `json:"id"`
+	Status string            `json:"status"`
+	Items  []json.RawMessage `json:"items"`
+}
+
+// decodeThread reads a thread/start or thread/resume response: what the
+// server applied, and the saved turns the response carries.
+func decodeThread(raw json.RawMessage) (ThreadInfo, []historyTurn, error) {
 	var res struct {
 		Thread struct {
-			ID string `json:"id"`
+			ID    string        `json:"id"`
+			Turns []historyTurn `json:"turns"`
 		} `json:"thread"`
-		Model             string `json:"model"`
-		ApprovalPolicy    any    `json:"approvalPolicy"`
-		ApprovalsReviewer string `json:"approvalsReviewer"`
-		Cwd               string `json:"cwd"`
+		Model                string `json:"model"`
+		ApprovalPolicy       any    `json:"approvalPolicy"`
+		ApprovalsReviewer    string `json:"approvalsReviewer"`
+		Cwd                  string `json:"cwd"`
+		TurnsBackwardsCursor string `json:"turnsBackwardsCursor"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return ThreadInfo{}, fmt.Errorf("thread/start: decode: %w", err)
+		return ThreadInfo{}, nil, fmt.Errorf("decode: %w", err)
 	}
 	if res.Thread.ID == "" {
-		return ThreadInfo{}, errors.New("thread/start: no thread id in response")
+		return ThreadInfo{}, nil, errors.New("no thread id in response")
 	}
 	policy, _ := res.ApprovalPolicy.(string) // a granular policy is an object
-	return ThreadInfo{ID: res.Thread.ID, Model: res.Model, ApprovalPolicy: policy, ApprovalsReviewer: res.ApprovalsReviewer, Cwd: res.Cwd}, nil
+	info := ThreadInfo{ID: res.Thread.ID, Model: res.Model, ApprovalPolicy: policy, ApprovalsReviewer: res.ApprovalsReviewer, Cwd: res.Cwd}
+	info.turnsCursor = res.TurnsBackwardsCursor
+	return info, res.Thread.Turns, nil
+}
+
+// ResumeThread re-attaches to a saved thread with thread/resume and returns
+// what the server applied plus the thread's earlier turns as transcript
+// events, in order, built by the same translation live turns use. It enforces
+// the same safety settings as a new session: if the server reports another
+// approvals reviewer or approval policy than opts asked for, it returns an
+// error and nothing of the thread. A turn that was still running when the
+// thread was saved comes back as interrupted.
+//
+// The errors ErrThreadNotFound and ErrResumeUnsupported (errors.Is) tell a
+// missing thread from a server without thread/resume.
+//
+// History comes from the thread/resume response. For a paginated thread
+// (codex 0.177+, which leaves turns empty and returns a cursor) one page of
+// thread/turns/list is read instead; deeper paging is not done.
+func (c *Client) ResumeThread(ctx context.Context, threadID string, opts SessionOptions) (ThreadInfo, []CodexEvent, error) {
+	if threadID == "" {
+		return ThreadInfo{}, nil, errors.New("codexapp: ResumeThread requires a threadID")
+	}
+	params := threadParams(opts)
+	params["threadId"] = threadID
+	raw, err := c.Call(ctx, methodThreadResume, params)
+	if err != nil {
+		return ThreadInfo{}, nil, resumeError(err)
+	}
+	info, turns, err := decodeThread(raw)
+	if err != nil {
+		return ThreadInfo{}, nil, fmt.Errorf("thread/resume: %w", err)
+	}
+	if opts.ApprovalsReviewer != "" && info.ApprovalsReviewer != opts.ApprovalsReviewer {
+		return ThreadInfo{}, nil, fmt.Errorf("codex applied approvals reviewer %q, not %q: refusing to resume with approvals mg would not see",
+			info.ApprovalsReviewer, opts.ApprovalsReviewer)
+	}
+	if opts.ApprovalPolicy != "" && info.ApprovalPolicy != "" && info.ApprovalPolicy != opts.ApprovalPolicy {
+		return ThreadInfo{}, nil, fmt.Errorf("codex applied approval policy %q, not %q: refusing to resume under another policy",
+			info.ApprovalPolicy, opts.ApprovalPolicy)
+	}
+	if len(turns) == 0 && info.turnsCursor != "" {
+		turns = c.pagedTurns(ctx, info.ID, info.turnsCursor)
+	}
+	info.turnsCursor = ""
+	return info, replayTurns(info.ID, turns), nil
+}
+
+// resumeError types a thread/resume failure.
+func resumeError(err error) error {
+	var rpc *RPCError
+	if !errors.As(err, &rpc) {
+		return fmt.Errorf("thread/resume: %w", err)
+	}
+	msg := strings.ToLower(rpc.Message)
+	switch {
+	case rpc.Code == rpcMethodNotFound:
+		return fmt.Errorf("%w (%s)", ErrResumeUnsupported, rpc.Message)
+	case strings.Contains(msg, "not found") || strings.Contains(msg, "no rollout"):
+		return fmt.Errorf("%w (%s)", ErrThreadNotFound, rpc.Message)
+	}
+	return fmt.Errorf("thread/resume: %w", err)
+}
+
+// pagedTurns reads the newest page of a paginated thread's turns, oldest
+// first. A failure yields no history rather than failing the resume.
+func (c *Client) pagedTurns(ctx context.Context, threadID, cursor string) []historyTurn {
+	raw, err := c.Call(ctx, methodTurnsList, map[string]any{"threadId": threadID, "cursor": cursor, "sortDirection": "desc", "limit": 50})
+	if err != nil {
+		return nil
+	}
+	var res struct {
+		Data []historyTurn `json:"data"`
+	}
+	if json.Unmarshal(raw, &res) != nil {
+		return nil
+	}
+	for i, j := 0, len(res.Data)-1; i < j; i, j = i+1, j-1 {
+		res.Data[i], res.Data[j] = res.Data[j], res.Data[i]
+	}
+	return res.Data
+}
+
+// replayTurns turns saved turns into transcript events by feeding translate
+// the notifications a live turn would have produced, so history and live
+// events cannot drift. A turn still marked inProgress ends as interrupted,
+// and its unfinished items never complete.
+func replayTurns(threadID string, turns []historyTurn) []CodexEvent {
+	var scratch *Session // one per turn, as live: last_agent_message does not carry over
+	var out []CodexEvent
+	emit := func(method string, params any) {
+		b, _ := json.Marshal(params)
+		for _, msg := range translate(method, b, scratch) {
+			out = append(out, CodexEvent{Meta: EventMeta{ThreadID: threadID}, Msg: msg})
+		}
+	}
+	for _, turn := range turns {
+		scratch = &Session{threadID: threadID}
+		emit("turn/started", map[string]any{"threadId": threadID, "turn": map[string]any{"id": turn.ID}})
+		for _, raw := range turn.Items {
+			var it threadItem
+			if json.Unmarshal(raw, &it) != nil {
+				continue
+			}
+			emit("item/started", map[string]any{"threadId": threadID, "item": raw})
+			if it.Status != "inProgress" {
+				emit("item/completed", map[string]any{"threadId": threadID, "item": raw})
+			}
+		}
+		status := turn.Status
+		if status == "inProgress" || status == "" {
+			status = "interrupted"
+		}
+		emit("turn/completed", map[string]any{"threadId": threadID, "turn": map[string]any{"id": turn.ID, "status": status}})
+	}
+	return out
 }
 
 // startTurn registers a Session for threadID and sends turn/start. info,
