@@ -65,6 +65,11 @@ type CodexTranscript struct {
 	// when it can), for the "how to start one" placeholder.
 	idleIssue        string
 	codexUnavailable string
+	// A saved session offered for resume (empty when there is none), and a
+	// one-line note about the last attempt to use it.
+	resumeThread  string
+	resumeStarted time.Time
+	notice        string
 }
 
 // NewCodexTranscript constructs a transcript view with the given dimensions.
@@ -87,7 +92,23 @@ func (c *CodexTranscript) SetState(s *CodexTranscriptState) { c.state = s }
 func (c *CodexTranscript) SetIdle(issueID, unavailable string) {
 	c.idleIssue = issueID
 	c.codexUnavailable = unavailable
+	c.resumeThread = ""
+	c.notice = ""
 }
+
+// SetResumable describes the placeholder shown when the selected issue has no
+// live session but a saved one: the transcript offers to resume it.
+func (c *CodexTranscript) SetResumable(issueID, threadID string, startedAt time.Time) {
+	c.idleIssue = issueID
+	c.codexUnavailable = ""
+	c.resumeThread = threadID
+	c.resumeStarted = startedAt
+	c.notice = ""
+}
+
+// SetNotice sets a line shown under the placeholder (why a resume did not
+// happen). SetIdle and SetResumable clear it.
+func (c *CodexTranscript) SetNotice(s string) { c.notice = s }
 
 // Update is a no-op for now; the transcript view is read-only. Future work
 // will add scrolling, copy, and a kill keybind.
@@ -108,12 +129,28 @@ func (c CodexTranscript) body() string {
 		if c.idleIssue != "" {
 			target = c.idleIssue
 		}
+		note := ""
+		if c.notice != "" {
+			note = "\n\n" + lipgloss.NewStyle().Foreground(ui.Muted).Render(c.notice)
+		}
+		if c.resumeThread != "" {
+			short := c.resumeThread
+			if len(short) > 8 {
+				short = short[:8]
+			}
+			when := ""
+			if !c.resumeStarted.IsZero() {
+				when = ", started " + c.resumeStarted.Format("Jan 2 15:04")
+			}
+			return header + "\n\n" + dim.Render("Saved Codex session for "+target+" (thread "+short+when+").\nResuming shows the earlier conversation; replies continue\nthe same thread. Nothing runs until you press enter.") +
+				note + "\n\n" + dim.Render("  enter resume  n new session  K forget  M close  esc back")
+		}
 		if c.codexUnavailable != "" {
 			return header + "\n\n" + dim.Render("No Codex session for "+target+".\nCannot start one: "+c.codexUnavailable+".") +
-				"\n\n" + dim.Render("  M close  esc back")
+				note + "\n\n" + dim.Render("  M close  esc back")
 		}
 		return header + "\n\n" + dim.Render("No Codex session for "+target+".\nStarting one runs codex app-server on this issue in the\nproject directory; it asks here before running commands.") +
-			"\n\n" + dim.Render("  enter start session  M close  esc back")
+			note + "\n\n" + dim.Render("  enter start session  M close  esc back")
 	}
 
 	meta := c.metaLine()
@@ -303,10 +340,18 @@ func (s *CodexTranscriptState) AppendEvent(ev codexapp.CodexEvent) bool {
 	case "task_complete":
 		var tc codexapp.TaskCompleteEvent
 		_ = json.Unmarshal(ev.Msg, &tc)
+		title := "turn complete"
+		switch tc.Status {
+		case "interrupted":
+			title = "turn interrupted"
+		case "failed":
+			title = "turn failed"
+		}
 		s.AppendEntry(CodexTranscriptEntry{
 			At:    now,
 			Kind:  "task",
-			Title: "turn complete",
+			Title: title,
+			Error: tc.Status == "failed",
 		})
 		return true
 	case "agent_message":

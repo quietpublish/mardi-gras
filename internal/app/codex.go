@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/matt-wright86/mardi-gras/internal/agent"
 	"github.com/matt-wright86/mardi-gras/internal/codexapp"
+	"github.com/matt-wright86/mardi-gras/internal/codexstore"
 	"github.com/matt-wright86/mardi-gras/internal/components"
 	"github.com/matt-wright86/mardi-gras/internal/ui"
 	"github.com/matt-wright86/mardi-gras/internal/views"
@@ -41,6 +42,18 @@ type codexSession struct {
 type codexLaunchedMsg struct {
 	issueID string
 	sess    *codexSession
+	// resumed marks a saved thread picked back up: it has no session (and so
+	// no event pump) until its first reply.
+	resumed bool
+}
+
+// codexResumeFailedMsg lands when resuming a saved session fails. gone is set
+// when codex has no such thread or cannot resume at all, so the record is
+// stale; any other failure (a safety refusal, a spawn error) keeps it.
+type codexResumeFailedMsg struct {
+	issueID string
+	err     error
+	gone    bool
 }
 
 // codexLaunchErrorMsg lands when LaunchCodexApp fails.
@@ -303,6 +316,132 @@ func codexLaunchCmd(issueID, prompt, projectDir, clientVersion, approvalPolicy s
 	}
 }
 
+// codexResumeCmd re-attaches to a saved thread in a goroutine and replays its
+// earlier turns into a transcript. The thread's own safety checks (reviewer,
+// policy) run inside LaunchCodexApp; a refusal arrives as a failure.
+func codexResumeCmd(issueID, threadID, projectDir, clientVersion, approvalPolicy string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		handle, err := agent.LaunchCodexApp(ctx, agent.LaunchCodexAppOptions{
+			ResumeThreadID: threadID,
+			ProjectDir:     projectDir,
+			ClientVersion:  clientVersion,
+			ApprovalPolicy: approvalPolicy,
+		})
+		if err != nil {
+			gone := errors.Is(err, codexapp.ErrThreadNotFound) || errors.Is(err, codexapp.ErrResumeUnsupported)
+			return codexResumeFailedMsg{issueID: issueID, err: err, gone: gone}
+		}
+		now := time.Now()
+		state := &views.CodexTranscriptState{
+			IssueID:  issueID,
+			ThreadID: handle.ThreadID(),
+			Status:   "done", // resumed threads are idle, never running
+			StartAt:  now,
+			EndAt:    now,
+		}
+		for _, ev := range handle.History() {
+			state.AppendEvent(ev)
+		}
+		state.AppendEntry(views.CodexTranscriptEntry{At: now, Kind: "info", Title: "resumed saved session"})
+		return codexLaunchedMsg{
+			issueID: issueID,
+			sess:    &codexSession{handle: handle, state: state},
+			resumed: true,
+		}
+	}
+}
+
+// savedCodexSession is the record saved for issueID in this project.
+func (m Model) savedCodexSession(issueID string) (codexstore.Record, bool) {
+	if m.codexStore == nil {
+		return codexstore.Record{}, false
+	}
+	rec, ok := m.codexStore.Lookup(issueID)
+	return rec, ok && rec.ThreadID != ""
+}
+
+// saveCodexSession records a freshly launched session's thread so a later mg
+// can offer to resume it.
+func (m Model) saveCodexSession(issueID string, handle *agent.CodexAppHandle) {
+	if m.codexStore == nil || handle == nil || handle.ThreadID() == "" {
+		return
+	}
+	err := m.codexStore.Save(codexstore.Record{
+		IssueID:        issueID,
+		ThreadID:       handle.ThreadID(),
+		Cwd:            m.projectDir,
+		StartedAt:      time.Now(),
+		ApprovalPolicy: "on-request",
+		Sandbox:        "workspace-write",
+	})
+	if err != nil {
+		logAction("codex session not saved: %v", err)
+	}
+}
+
+func (m Model) forgetCodexSession(issueID string) {
+	if m.codexStore == nil {
+		return
+	}
+	if err := m.codexStore.Forget(issueID); err != nil {
+		logAction("codex session not forgotten: %v", err)
+	}
+}
+
+// showCodexIdle points the transcript at the placeholder for an issue with no
+// session: the resume offer when a session is saved, else the start hint.
+func (m *Model) showCodexIdle(issueID string) {
+	m.codexTranscript.SetState(nil)
+	if rec, ok := m.savedCodexSession(issueID); ok {
+		m.codexTranscript.SetResumable(issueID, rec.ThreadID, rec.StartedAt)
+		if reason := codexUnavailableReason(); reason != "" {
+			m.codexTranscript.SetNotice("Cannot resume: " + reason + ".")
+		}
+		return
+	}
+	m.codexTranscript.SetIdle(issueID, codexUnavailableReason())
+}
+
+// handleCodexResumeFailed drops the resume placeholder and says why. A thread
+// codex cannot find is forgotten; a refusal keeps the record.
+func (m Model) handleCodexResumeFailed(msg codexResumeFailedMsg) (tea.Model, tea.Cmd) {
+	if sess := m.codexSessions[msg.issueID]; sess != nil && sess.launching {
+		delete(m.codexSessions, msg.issueID)
+	}
+	var text string
+	var level components.ToastLevel
+	if msg.gone {
+		m.forgetCodexSession(msg.issueID)
+		text = fmt.Sprintf("Codex no longer has the saved session for %s; forgot it. Press enter to start a new one.", msg.issueID)
+		level = components.ToastWarn
+	} else {
+		text = fmt.Sprintf("Not resuming the saved session for %s: %s", msg.issueID, msg.err)
+		level = components.ToastError
+	}
+	if m.isCodexShownFor(msg.issueID) {
+		m.showCodexIdle(msg.issueID)
+		if !msg.gone {
+			m.codexTranscript.SetNotice("Not resumed: " + msg.err.Error())
+		}
+	}
+	toast, cmd := components.ShowToast(text, level, toastDuration)
+	m.toast = toast
+	return m, cmd
+}
+
+// canStartFreshCodex reports whether n applies: the selected issue shows a
+// resume offer, so n starts a new session instead of resuming.
+func (m Model) canStartFreshCodex() bool {
+	issue := m.parade.SelectedIssue
+	if issue == nil || m.codexSessions[issue.ID] != nil {
+		return false
+	}
+	_, ok := m.savedCodexSession(issue.ID)
+	return ok
+}
+
 // isCodexShownFor returns true when the codex transcript overlay is visible
 // and currently showing the session for issueID. Used as a guard before
 // updating the displayed transcript state.
@@ -462,8 +601,7 @@ func (m Model) toggleCodexTranscript() (tea.Model, tea.Cmd) {
 		m.codexTranscript.SetState(sess.state)
 		return m, nil
 	}
-	m.codexTranscript.SetState(nil)
-	m.codexTranscript.SetIdle(issue.ID, codexUnavailableReason())
+	m.showCodexIdle(issue.ID)
 	return m, nil
 }
 
@@ -493,9 +631,16 @@ func codexRestartable(sess *codexSession) bool {
 	return sess.closed || sess.state == nil || sess.state.Status == "errored"
 }
 
-// startCodexSession is enter in the transcript: it launches codex
+// startCodexSession is enter in the transcript: it resumes the issue's saved
+// session when the transcript is offering one, else launches codex
 // app-server on the selected issue.
-func (m Model) startCodexSession() (tea.Model, tea.Cmd) {
+func (m Model) startCodexSession() (tea.Model, tea.Cmd) { return m.beginCodexSession(false) }
+
+// startFreshCodexSession is n on a resume offer: a new session, leaving the
+// saved one in place until the new thread replaces it.
+func (m Model) startFreshCodexSession() (tea.Model, tea.Cmd) { return m.beginCodexSession(true) }
+
+func (m Model) beginCodexSession(fresh bool) (tea.Model, tea.Cmd) {
 	issue := m.parade.SelectedIssue
 	if issue == nil {
 		return m, nil
@@ -511,6 +656,23 @@ func (m Model) startCodexSession() (tea.Model, tea.Cmd) {
 	}
 	if old != nil && old.handle != nil {
 		_ = old.handle.Close()
+	}
+
+	if old == nil && !fresh {
+		if rec, ok := m.savedCodexSession(issue.ID); ok {
+			placeholder := &codexSession{
+				state: &views.CodexTranscriptState{
+					IssueID:  issue.ID,
+					ThreadID: rec.ThreadID,
+					Status:   "running",
+					StartAt:  time.Now(),
+				},
+				launching: true,
+			}
+			m.codexSessions[issue.ID] = placeholder
+			m.codexTranscript.SetState(placeholder.state)
+			return m, codexResumeCmd(issue.ID, rec.ThreadID, m.projectDir, "", "on-request")
+		}
 	}
 
 	deps := issue.EvaluateDependencies(m.detail.IssueMap, m.blockingTypes)
@@ -539,11 +701,25 @@ func (m Model) stopCodexSession() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	sess := m.codexSessions[issue.ID]
-	if sess == nil || sess.handle == nil || sess.closed {
+	if sess == nil {
+		// Nothing live: K forgets a saved session the transcript is offering.
+		if _, ok := m.savedCodexSession(issue.ID); !ok {
+			return m, nil
+		}
+		m.forgetCodexSession(issue.ID)
+		if m.isCodexShownFor(issue.ID) {
+			m.showCodexIdle(issue.ID)
+		}
+		toast, cmd := components.ShowToast(fmt.Sprintf("Forgot the saved Codex session for %s", issue.ID), components.ToastInfo, toastDuration)
+		m.toast = toast
+		return m, cmd
+	}
+	if sess.handle == nil || sess.closed {
 		return m, nil
 	}
 	_ = sess.handle.Close()
 	sess.closed = true
+	m.forgetCodexSession(issue.ID)
 	now := time.Now()
 	sess.state.Status = "canceled"
 	sess.state.EndAt = now
