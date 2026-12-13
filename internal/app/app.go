@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/matt-wright86/mardi-gras/internal/codexapp"
+	"github.com/matt-wright86/mardi-gras/internal/codexstore"
 	"maps"
 	"os"
 	"os/exec"
@@ -181,6 +182,9 @@ type Model struct {
 	showCodex       bool
 	codexTranscript views.CodexTranscript
 	codexSessions   map[string]*codexSession
+	// codexStore remembers each issue's codex thread across runs of mg so the
+	// transcript can offer to resume it. Nil when no state directory exists.
+	codexStore *codexstore.Store
 
 	// Codex follow-up reply input state. Activated by `r` while the
 	// transcript overlay is open and the prior turn is terminal.
@@ -357,6 +361,9 @@ func NewWithGuard(issues []data.Issue, source data.Source, blockingTypes map[str
 		oscGuard:       guard,
 		noAnimations:   noAnimations,
 		codexSessions:  make(map[string]*codexSession),
+	}
+	if store, err := codexstore.New("", projectDir); err == nil {
+		m.codexStore = store
 	}
 	m.journal = newJournalLoop(source.Mode, journalOptedOut() || m.orchestratorAvailable())
 	m.jev = newJevLoop()
@@ -1385,12 +1392,25 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.toast = toast
 		return m, cmd
 
+	case codexResumeFailedMsg:
+		return m.handleCodexResumeFailed(msg)
+
 	case codexLaunchedMsg:
-		msg.sess.pumping = true
 		m.codexSessions[msg.issueID] = msg.sess
 		if m.isCodexShownFor(msg.issueID) {
 			m.codexTranscript.SetState(msg.sess.state)
 		}
+		if msg.resumed {
+			// A resumed thread has no session to pump until its first reply.
+			toast, cmd := components.ShowToast(
+				fmt.Sprintf("Codex session resumed for %s", msg.issueID),
+				components.ToastSuccess, toastDuration,
+			)
+			m.toast = toast
+			return m, cmd
+		}
+		msg.sess.pumping = true
+		m.saveCodexSession(msg.issueID, msg.sess.handle)
 		toast, cmd := components.ShowToast(
 			fmt.Sprintf("Codex launched for %s", msg.issueID),
 			components.ToastSuccess, toastDuration,
@@ -2079,6 +2099,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.startCodexSession()
 		case "K":
 			return m.stopCodexSession()
+		case "n":
+			if m.canStartFreshCodex() {
+				return m.startFreshCodexSession()
+			}
 		}
 	}
 

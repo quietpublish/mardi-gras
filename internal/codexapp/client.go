@@ -175,7 +175,7 @@ func (c *Client) Call(ctx context.Context, method string, params any) (json.RawM
 		return nil, errors.New("transport closed")
 	case resp := <-ch:
 		if resp.Error != nil {
-			return nil, fmt.Errorf("rpc error %d: %s", resp.Error.Code, resp.Error.Message)
+			return nil, &RPCError{Code: resp.Error.Code, Message: resp.Error.Message}
 		}
 		return resp.Result, nil
 	}

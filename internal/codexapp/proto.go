@@ -13,7 +13,10 @@ package codexapp
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
+	"time"
 )
 
 // JSON-RPC envelope types. app-server frames newline-delimited JSON-RPC 2.0;
@@ -60,10 +63,30 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+// RPCError is a JSON-RPC error answer from the server, as Client.Call returns
+// it (wrapped), so callers can read the code with errors.As.
+type RPCError struct {
+	Code    int
+	Message string
+}
+
+func (e *RPCError) Error() string { return fmt.Sprintf("rpc error %d: %s", e.Code, e.Message) }
+
+// Typed failures of ResumeThread, for errors.Is.
+var (
+	// ErrThreadNotFound: the server has no saved thread with that id.
+	ErrThreadNotFound = errors.New("codex thread not found")
+	// ErrResumeUnsupported: the server does not implement thread/resume (an
+	// older codex).
+	ErrResumeUnsupported = errors.New("codex app-server does not support thread/resume")
+)
+
 const (
 	methodInitialize    = "initialize"
 	methodInitialized   = "initialized"
 	methodThreadStart   = "thread/start"
+	methodThreadResume  = "thread/resume"
+	methodTurnsList     = "thread/turns/list"
 	methodTurnStart     = "turn/start"
 	methodTurnInterrupt = "turn/interrupt"
 
@@ -94,6 +117,10 @@ var optOutNotifications = []string{
 type CodexEvent struct {
 	Meta EventMeta       `json:"_meta"`
 	Msg  json.RawMessage `json:"msg"`
+	// At is when the event happened, for an event replayed from a saved
+	// thread: codex records each turn's start and completion. It is zero for
+	// a live event, which happens as it arrives.
+	At time.Time `json:"-"`
 }
 
 // EventMeta carries the thread an event belongs to.
