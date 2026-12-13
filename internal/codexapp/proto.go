@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // JSON-RPC envelope types. app-server frames newline-delimited JSON-RPC 2.0;
@@ -116,6 +117,10 @@ var optOutNotifications = []string{
 type CodexEvent struct {
 	Meta EventMeta       `json:"_meta"`
 	Msg  json.RawMessage `json:"msg"`
+	// At is when the event happened, for an event replayed from a saved
+	// thread: codex records each turn's start and completion. It is zero for
+	// a live event, which happens as it arrives.
+	At time.Time `json:"-"`
 }
 
 // EventMeta carries the thread an event belongs to.

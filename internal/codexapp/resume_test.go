@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The resume API is looked up by name so each test fails by assertion, not by
@@ -242,5 +243,50 @@ func TestResumeThreadEdgeCaseNotFoundAndUnsupportedAreDistinct(t *testing.T) {
 	}
 	if chainShares(notFound, unsupported) || chainShares(unsupported, notFound) {
 		t.Fatalf("not-found and unsupported must be distinguishable: %v / %v", notFound, unsupported)
+	}
+}
+
+func TestResumeThreadStampsHistoryWithTheTurnTimes(t *testing.T) {
+	t1, _ := historyItems()
+	turn := completedTurn("t1", t1)
+	turn["startedAt"] = int64(1797126202)
+	turn["completedAt"] = int64(1797126213)
+	old := completedTurn("t0", t1) // older history: no times recorded
+
+	c, p := dial(t)
+	ch := resumeAsync(t, c, "thread-1", SessionOptions{ApprovalsReviewer: "user"})
+	req := p.expect("thread/resume")
+	p.respond(req["id"], resumeResult("thread-1", "user", []any{old, turn}))
+	r := <-ch
+	if r.err != nil {
+		t.Fatalf("ResumeThread: %v", r.err)
+	}
+	start, end := time.Unix(1797126202, 0), time.Unix(1797126213, 0)
+	var sawStart, sawEnd bool
+	for _, ev := range r.events {
+		var m struct {
+			Type   string `json:"type"`
+			TurnID string `json:"turn_id"`
+		}
+		_ = json.Unmarshal(ev.Msg, &m)
+		switch {
+		case ev.At.IsZero():
+			// only t0's events, which codex recorded no time for
+		case ev.At.Equal(start):
+			sawStart = true
+		case ev.At.Equal(end):
+			sawEnd = true
+			if m.Type != "task_complete" {
+				t.Fatalf("%s stamped with the turn's end, want only task_complete", m.Type)
+			}
+		default:
+			t.Fatalf("%s stamped %v, want the turn's start or end", m.Type, ev.At)
+		}
+	}
+	if !sawStart || !sawEnd {
+		t.Fatalf("turn times not carried: start=%v end=%v", sawStart, sawEnd)
+	}
+	if !r.events[0].At.IsZero() {
+		t.Fatalf("a turn with no recorded time was stamped %v", r.events[0].At)
 	}
 }

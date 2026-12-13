@@ -313,6 +313,9 @@ func iconFor(kind string, isError bool) (string, color.Color) {
 // available via the raw stream for future expansion.
 func (s *CodexTranscriptState) AppendEvent(ev codexapp.CodexEvent) bool {
 	now := time.Now()
+	if !ev.At.IsZero() {
+		now = ev.At // replayed from a saved thread: when it happened
+	}
 	switch ev.EventType() {
 	case "session_configured":
 		var sc codexapp.SessionConfiguredEvent

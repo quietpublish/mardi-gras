@@ -179,3 +179,22 @@ func TestAppendEventTaskCompleteStatusTitle(t *testing.T) {
 		t.Fatalf("completed title = %q", got)
 	}
 }
+
+func TestAppendEventReplayedKeepsItsOwnTime(t *testing.T) {
+	state := &CodexTranscriptState{}
+	then := time.Date(2026, 12, 12, 19, 43, 22, 0, time.Local)
+	ev := mkEvent("agent_message", map[string]string{"message": "Hello"})
+	ev.At = then
+	_ = state.AppendEvent(ev)
+	before := time.Now()
+	_ = state.AppendEvent(mkEvent("agent_message", map[string]string{"message": "live"}))
+	if len(state.Entries) != 2 {
+		t.Fatalf("entries = %d, want 2", len(state.Entries))
+	}
+	if !state.Entries[0].At.Equal(then) {
+		t.Fatalf("replayed entry at %v, want %v", state.Entries[0].At, then)
+	}
+	if state.Entries[1].At.Before(before) {
+		t.Fatalf("live entry at %v, want now", state.Entries[1].At)
+	}
+}

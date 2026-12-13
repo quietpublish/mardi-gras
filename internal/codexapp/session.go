@@ -154,6 +154,18 @@ type historyTurn struct {
 	ID     string            `json:"id"`
 	Status string            `json:"status"`
 	Items  []json.RawMessage `json:"items"`
+	// StartedAt and CompletedAt are Unix seconds; codex leaves them null in
+	// older history.
+	StartedAt   *int64 `json:"startedAt"`
+	CompletedAt *int64 `json:"completedAt"`
+}
+
+// unixTime is a codex Unix-seconds timestamp as a time, zero when absent.
+func unixTime(sec *int64) time.Time {
+	if sec == nil || *sec <= 0 {
+		return time.Time{}
+	}
+	return time.Unix(*sec, 0)
 }
 
 // decodeThread reads a thread/start or thread/resume response: what the
@@ -267,14 +279,18 @@ func (c *Client) pagedTurns(ctx context.Context, threadID, cursor string) []hist
 func replayTurns(threadID string, turns []historyTurn) []CodexEvent {
 	var scratch *Session // one per turn, as live: last_agent_message does not carry over
 	var out []CodexEvent
+	var at time.Time
 	emit := func(method string, params any) {
 		b, _ := json.Marshal(params)
 		for _, msg := range translate(method, b, scratch) {
-			out = append(out, CodexEvent{Meta: EventMeta{ThreadID: threadID}, Msg: msg})
+			out = append(out, CodexEvent{Meta: EventMeta{ThreadID: threadID}, Msg: msg, At: at})
 		}
 	}
 	for _, turn := range turns {
 		scratch = &Session{threadID: threadID}
+		// Items carry no time of their own: they are stamped with the turn's
+		// start, and its completion with the turn's end when codex has one.
+		at = unixTime(turn.StartedAt)
 		emit("turn/started", map[string]any{"threadId": threadID, "turn": map[string]any{"id": turn.ID}})
 		for _, raw := range turn.Items {
 			var it threadItem
@@ -289,6 +305,9 @@ func replayTurns(threadID string, turns []historyTurn) []CodexEvent {
 		status := turn.Status
 		if status == "inProgress" || status == "" {
 			status = "interrupted"
+		}
+		if end := unixTime(turn.CompletedAt); !end.IsZero() {
+			at = end
 		}
 		emit("turn/completed", map[string]any{"threadId": threadID, "turn": map[string]any{"id": turn.ID, "status": status}})
 	}
