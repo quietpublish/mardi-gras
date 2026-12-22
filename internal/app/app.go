@@ -553,8 +553,29 @@ func (m Model) allProblems() []gastown.Problem {
 	return problems
 }
 
+// refuseReadOnly toasts and reports true when issues come from a JSONL file,
+// by --path or after falling back from bd list. Writes go through bd, which
+// would run against whatever workspace the process sits in, not the file on
+// screen, and bd 0.56+ no longer writes JSONL, so the result never showed
+// (mg-bfy.7). Every entry point that writes asks here first.
+func (m *Model) refuseReadOnly() (tea.Cmd, bool) {
+	if m.sourceMode == data.SourceCLI || m.watchPath == "" {
+		return nil, false // a JSONL source always has a file; tests build models without one
+	}
+	msg := "Read-only: showing " + filepath.Base(m.watchPath) + " (--path); bd writes are off"
+	if !m.pathExplicit {
+		msg = "Read-only: bd list is unavailable; showing " + filepath.Base(m.watchPath)
+	}
+	toast, cmd := components.ShowToast(msg, components.ToastWarn, toastDuration)
+	m.toast = toast
+	return cmd, true
+}
+
 // startQuickAction initializes the quick-action input bar for comment/assign/label/link.
 func (m *Model) startQuickAction(mode, issueID, prompt, placeholder string) tea.Cmd {
+	if cmd, ro := m.refuseReadOnly(); ro {
+		return cmd // every prompt here (comment, note, assign, label, link) writes
+	}
 	m.qaMode = mode
 	m.qaID = issueID
 	m.qaFrom = ""
@@ -2264,6 +2285,9 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, textinput.Blink
 
 	case "N":
+		if cmd, ro := m.refuseReadOnly(); ro {
+			return m, cmd
+		}
 		m.creating = true
 		m.createForm = m.newCreateForm()
 		return m, m.createForm.Init()
@@ -2272,6 +2296,9 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		issue := m.parade.SelectedIssue
 		if issue == nil {
 			return m, nil
+		}
+		if cmd, ro := m.refuseReadOnly(); ro {
+			return m, cmd
 		}
 		m.editing = true
 		m.editForm = components.NewEditForm(ui.OverlayInnerWidth(m.formBoxWidth()), m.height, issue)
@@ -2440,6 +2467,9 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 // quickAction runs bd update to change issue status. Works on multi-selection if active.
 func (m Model) quickAction(status data.Status, label string) (tea.Model, tea.Cmd) {
+	if cmd, ro := m.refuseReadOnly(); ro {
+		return m, cmd
+	}
 	// Bulk mode: apply to all selected issues
 	if selected := m.parade.SelectedIssues(); len(selected) > 0 {
 		issues := selected
@@ -2487,6 +2517,9 @@ func (m Model) quickAction(status data.Status, label string) (tea.Model, tea.Cmd
 
 // closeSelectedIssue runs bd close on the selected issue(s).
 func (m Model) closeSelectedIssue() (tea.Model, tea.Cmd) {
+	if cmd, ro := m.refuseReadOnly(); ro {
+		return m, cmd
+	}
 	// Bulk mode
 	if selected := m.parade.SelectedIssues(); len(selected) > 0 {
 		issues := selected
@@ -2548,6 +2581,9 @@ func (m Model) closeSelectedIssue() (tea.Model, tea.Cmd) {
 
 // cascadeCloseIssue runs gt close --cascade on the selected issue, closing it and all children.
 func (m Model) cascadeCloseIssue() (tea.Model, tea.Cmd) {
+	if cmd, ro := m.refuseReadOnly(); ro {
+		return m, cmd
+	}
 	issue := m.parade.SelectedIssue
 	if issue == nil {
 		return m, nil
@@ -2566,6 +2602,9 @@ func (m Model) cascadeCloseIssue() (tea.Model, tea.Cmd) {
 // runPrune runs `bd prune --older-than 30d` in dry-run or force mode and
 // surfaces the first line of output via a toast.
 func (m Model) runPrune(dryRun bool) (tea.Model, tea.Cmd) {
+	if cmd, ro := m.refuseReadOnly(); ro {
+		return m, cmd
+	}
 	return m, func() tea.Msg {
 		var (
 			summary string
@@ -2648,6 +2687,9 @@ func (m Model) resumeCodexSession() (tea.Model, tea.Cmd) {
 
 // setPriority runs bd update to change issue priority. Works on multi-selection if active.
 func (m Model) setPriority(priority data.Priority) (tea.Model, tea.Cmd) {
+	if cmd, ro := m.refuseReadOnly(); ro {
+		return m, cmd
+	}
 	// Bulk mode
 	if selected := m.parade.SelectedIssues(); len(selected) > 0 {
 		issues := selected
@@ -2829,6 +2871,9 @@ func (m Model) executePaletteAction(action components.PaletteAction) (tea.Model,
 	case components.ActionCreateBranch:
 		return m.createAndSwitchBranch()
 	case components.ActionNewIssue:
+		if cmd, ro := m.refuseReadOnly(); ro {
+			return m, cmd
+		}
 		m.creating = true
 		m.createForm = m.newCreateForm()
 		return m, m.createForm.Init()
