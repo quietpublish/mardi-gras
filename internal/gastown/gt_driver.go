@@ -29,7 +29,9 @@ func (GTDriver) WatchBeadEvents(context.Context) (<-chan BeadEvent, error) {
 func (GTDriver) Supports(feature Feature) bool {
 	switch feature {
 	case FeatureVitals, FeatureCosts, FeaturePatrol,
-		FeatureRecovery, FeatureHandoff, FeatureActivityFeed:
+		FeatureRecovery, FeatureHandoff, FeatureActivityFeed,
+		FeatureUnsling, FeatureCascadeClose, FeatureConvoyLand,
+		FeatureConvoyWatch, FeatureMolecule:
 		return true
 	case FeatureSSE:
 		return false

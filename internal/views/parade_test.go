@@ -384,6 +384,7 @@ func sectionHeader(p *Parade, title string) string {
 func TestSectionHintsOrchestrator(t *testing.T) {
 	p := NewParade(paradeIssues(), 120, 20, data.DefaultBlockingTypes)
 	setOrchestrator(t, &p, true)
+	p.CanUnsling = true
 	want := map[string][]string{
 		"Rolling":  {"n nudge", "A unsling", "3 close"},
 		"Lined Up": {"a sling", "s formula", "1 claim"},
@@ -462,5 +463,16 @@ func TestSectionHintsNarrowWidths(t *testing.T) {
 				t.Fatalf("width %d, %s: %q should end with count %q", w, sec.Title, line, want)
 			}
 		}
+	}
+}
+
+// Gas City cannot unsling, so its Rolling header does not offer `A`
+// (mg-bfy.15).
+func TestSectionHintsOrchestratorWithoutUnsling(t *testing.T) {
+	p := NewParade(paradeIssues(), 120, 20, data.DefaultBlockingTypes)
+	setOrchestrator(t, &p, true)
+	line := sectionHeader(&p, "Rolling")
+	if strings.Contains(line, "unsling") || !strings.Contains(line, "n nudge") {
+		t.Fatalf("Rolling header = %q, want nudge but no unsling", line)
 	}
 }

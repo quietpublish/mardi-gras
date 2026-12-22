@@ -127,6 +127,9 @@ func TestFileChangedMsgQueuesDetailRefetchesForPendingSelection(t *testing.T) {
 	got.pendingSelectID = "open-2"
 	got.inTmux = false // no agent pane capture, whatever terminal the tests run in
 	got.gtEnv.Available = true
+	// Pin Gas Town: with gc on PATH New() picks Gas City, which has no
+	// molecules and so (rightly) skips that refetch.
+	got.driver = gastown.NewGTDriver()
 	got.gtPollInFlight = true     // suppress gt status polling
 	got.patrolScanInFlight = true // suppress patrol scan polling
 	// Suppress the formula-list fetch too: whether the first resize started

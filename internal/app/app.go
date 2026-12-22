@@ -350,7 +350,6 @@ func NewWithGuard(issues []data.Issue, source data.Source, blockingTypes map[str
 		activeAgents:   make(map[string]string),
 		gtEnv:          gtEnv,
 		driver:         gastown.SelectDriver(),
-		gtPollInFlight: gtEnv.Available || gastown.GCEnabled(), // Init() launches the first poll; gate subsequent ones
 		changedIDs:     make(map[string]time.Time),
 		sourceMode:     source.Mode,
 		metadataSchema: metaSchema,
@@ -360,6 +359,12 @@ func NewWithGuard(issues []data.Issue, source data.Source, blockingTypes map[str
 		noAnimations:   noAnimations,
 		codexSessions:  make(map[string]*codexSession),
 	}
+	// Init() launches the first orchestrator poll exactly when
+	// orchestratorAvailable(), so the in-flight gate starts from the same
+	// predicate. It used to start from GCEnabled(), which misses Gas City
+	// chosen by evidence, so a second poll could overlap the first
+	// (mg-bfy.15).
+	m.gtPollInFlight = m.orchestratorAvailable()
 	if store, err := codexstore.New("", projectDir); err == nil {
 		m.codexStore = store
 	}
@@ -493,6 +498,20 @@ func (m *Model) focusActor() string {
 // only additionally lights up the panel on a pure-Gas-City box with no `gt`.
 func (m Model) orchestratorAvailable() bool {
 	return m.gtEnv.Available || m.driver.Backend() == "gascity"
+}
+
+// lacksFeature toasts and reports true when the active orchestrator cannot do
+// what. Asking anyway got ErrUnsupported back as an error toast (mg-bfy.15).
+func (m *Model) lacksFeature(f gastown.Feature, what string) (tea.Cmd, bool) {
+	if m.driver.Supports(f) {
+		return nil, false
+	}
+	toast, cmd := components.ShowToast(
+		what+" isn't available on "+gastown.BackendName(m.driver.Backend()),
+		components.ToastWarn, toastDuration,
+	)
+	m.toast = toast
+	return cmd, true
 }
 
 // needsOrchestrator answers an orchestrator-only key on a Beads-only
@@ -922,6 +941,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		nm.help.Orchestrated = orch
 		nm.help.OrchestratorName = name
 		nm.gasTown.SetBackendName(name)
+		nm.gasTown.SetSupports(nm.driver.Supports)
 		nm.detail.HideFormulas = !orch
 		next = nm
 	}
@@ -2213,10 +2233,12 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		issueID := issue.ID
 		// Any live orchestrator owns the agent's lifecycle, so ask it to
-		// unsling — a backend that cannot returns ErrUnsupported, which is a
-		// truthful message. Fall back to killing the tmux window only when
-		// there is no orchestrator at all.
+		// unsling, or say it can't. Fall back to killing the tmux window only
+		// when there is no orchestrator at all.
 		if m.orchestratorAvailable() {
+			if cmd, no := m.lacksFeature(gastown.FeatureUnsling, "Unsling"); no {
+				return m, cmd
+			}
 			driver := m.driver
 			return m, func() tea.Msg {
 				err := driver.Unsling(context.Background(), issueID)
@@ -2590,6 +2612,9 @@ func (m Model) cascadeCloseIssue() (tea.Model, tea.Cmd) {
 	}
 	if issue.Status == data.StatusClosed {
 		return m, nil
+	}
+	if cmd, no := m.lacksFeature(gastown.FeatureCascadeClose, "Cascade close"); no {
+		return m, cmd
 	}
 	issueID := issue.ID
 	driver := m.driver
@@ -3048,12 +3073,7 @@ func (m Model) handleGasTownAction(msg views.GasTownActionMsg) (tea.Model, tea.C
 	case views.ActionHandoff:
 		// Handoff shells out to `gt handoff`, so it needs Gas Town regardless
 		// of tmux — check the backend before blaming the terminal.
-		if !m.driver.Supports(gastown.FeatureHandoff) {
-			toast, cmd := components.ShowToast(
-				"Handoff is a Gas Town feature",
-				components.ToastWarn, toastDuration,
-			)
-			m.toast = toast
+		if cmd, no := m.lacksFeature(gastown.FeatureHandoff, "Handoff"); no {
 			return m, cmd
 		}
 		if !m.inTmux {
@@ -3088,6 +3108,9 @@ func (m Model) handleGasTownAction(msg views.GasTownActionMsg) (tea.Model, tea.C
 		}
 
 	case views.ActionConvoyLand:
+		if cmd, no := m.lacksFeature(gastown.FeatureConvoyLand, "Landing a convoy"); no {
+			return m, cmd
+		}
 		convoyID := msg.ConvoyID
 		driver := m.driver
 		return m, func() tea.Msg {
@@ -3137,6 +3160,9 @@ func (m Model) handleGasTownAction(msg views.GasTownActionMsg) (tea.Model, tea.C
 		}
 
 	case views.ActionConvoyWatch:
+		if cmd, no := m.lacksFeature(gastown.FeatureConvoyWatch, "Watching a convoy"); no {
+			return m, cmd
+		}
 		convoyID := msg.ConvoyID
 		driver := m.driver
 		return m, func() tea.Msg {
@@ -3145,6 +3171,9 @@ func (m Model) handleGasTownAction(msg views.GasTownActionMsg) (tea.Model, tea.C
 		}
 
 	case views.ActionConvoyUnwatch:
+		if cmd, no := m.lacksFeature(gastown.FeatureConvoyWatch, "Watching a convoy"); no {
+			return m, cmd
+		}
 		convoyID := msg.ConvoyID
 		driver := m.driver
 		return m, func() tea.Msg {
@@ -3709,6 +3738,7 @@ func (m *Model) propagateAgentState() {
 	m.parade.ActiveAgents = m.activeAgents
 	m.parade.TownStatus = m.townStatus
 	m.parade.OrchestratorAvailable = m.orchestratorAvailable()
+	m.parade.CanUnsling = m.driver.Supports(gastown.FeatureUnsling)
 	m.parade.DirectAgent = m.agentAvail
 	m.parade.InTmux = m.inTmux
 	m.detail.ActiveAgents = m.activeAgents
@@ -3913,6 +3943,9 @@ func (m Model) fetchVitals() tea.Msg {
 
 // fetchMoleculeDAG returns a Cmd that fetches molecule DAG and progress for an issue.
 func (m Model) fetchMoleculeDAG(issueID string) tea.Cmd {
+	if !m.driver.Supports(gastown.FeatureMolecule) {
+		return nil // no molecules here; the section stays hidden
+	}
 	driver := m.driver
 	return func() tea.Msg {
 		dag, dagErr := driver.MoleculeDAG(context.Background(), issueID)
