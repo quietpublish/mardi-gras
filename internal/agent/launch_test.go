@@ -680,3 +680,18 @@ func TestCommandDir(t *testing.T) {
 		t.Skip("no agent runtime on PATH")
 	}
 }
+
+// A resumed Codex session runs under the same sandbox and approval policy as
+// a fresh one; without the flags codex takes them from config.toml
+// (mg-bfy.13).
+func TestCodexResumeArgvCarriesPolicy(t *testing.T) {
+	got := strings.Join(codexResumeArgv("/bin/codex", "/w"), " ")
+	want := "/bin/codex resume --last --no-alt-screen --sandbox workspace-write -a on-request -C /w"
+	if got != want {
+		t.Fatalf("resume argv = %q\nwant %q", got, want)
+	}
+	fresh := strings.Join(agentArgv(RuntimeCodex, "/bin/codex", "p", "/w", true), " ")
+	if !strings.Contains(fresh, strings.Join(codexPolicyFlags, " ")) {
+		t.Fatalf("fresh argv %q lacks the policy flags", fresh)
+	}
+}

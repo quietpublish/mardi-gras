@@ -36,6 +36,16 @@ func CodexHasPriorSession(sessionsDir string) bool {
 	return found
 }
 
+// codexResumeArgv is the argv for `codex resume --last`. It carries the same
+// sandbox and approval flags as a fresh launch: without them codex resume
+// takes its policy from config.toml, so a permissive config ran the resumed
+// session unsandboxed (mg-bfy.13).
+func codexResumeArgv(bin, projectDir string) []string {
+	argv := []string{bin, "resume", "--last", "--no-alt-screen"}
+	argv = append(argv, codexPolicyFlags...)
+	return append(argv, "-C", projectDir)
+}
+
 // LaunchCodexResumeInTmux opens a new tmux pane running `codex resume --last`
 // rooted at projectDir. Returns the pane ID. Caller is responsible for
 // preflighting CodexHasPriorSession to avoid empty-pane surprises.
@@ -47,11 +57,7 @@ func LaunchCodexResumeInTmux(projectDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	agentArgs := []string{
-		bin, "resume", "--last",
-		"--no-alt-screen",
-		"-C", projectDir,
-	}
+	agentArgs := codexResumeArgv(bin, projectDir)
 	tmuxArgs := []string{
 		"split-window",
 		"-h",

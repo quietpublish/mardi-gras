@@ -300,6 +300,21 @@ func TestApprovalsForwardedParsed(t *testing.T) {
 	if _, ok := req.Approval.Changes["a.go"]; !ok {
 		t.Fatalf("changes = %v", req.Approval.Changes)
 	}
+
+	// Once the item completes its paths are dropped, so the cache does not
+	// grow for the life of the session (mg-bfy.12).
+	p.notify("item/completed", map[string]any{"threadId": "thread-1", "item": map[string]any{"type": "fileChange", "id": "f1",
+		"changes": []any{map[string]any{"path": "a.go"}}}})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, ok := c.fileChanges.Load("f1"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("fileChanges still holds f1 after item/completed")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func TestServerRequestsEdgeCasesAnsweredByClient(t *testing.T) {
