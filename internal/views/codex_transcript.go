@@ -116,8 +116,32 @@ func (c CodexTranscript) Update(_ tea.Msg) (CodexTranscript, tea.Cmd) { return c
 
 // View renders the transcript inside ui.DetailBorder.
 func (c CodexTranscript) View() string {
-	body := c.body()
-	return ui.DetailBorder.Width(c.width).Height(c.height).Render(body)
+	return ui.DetailBorder.Width(c.width).Height(c.height).Render(c.fitted())
+}
+
+// fitted lays the transcript out in the panel's height. The header and the
+// key hints stay put; the entries between them keep their newest lines, the
+// live end you are watching. Entry wrapping made it outgrow the screen and
+// push the hints off (mg-bfy.8).
+func (c CodexTranscript) fitted() string {
+	w := max(c.width-2, 1)
+	if c.state == nil {
+		return fitPanel(strings.Split(c.body(), "\n"), -1, -1, nil, w, c.height)
+	}
+	head, entries, foot := c.liveParts()
+	headRows, footRows := wrapRows(head, w), wrapRows(foot, w)
+	room := c.height - len(headRows) - len(footRows)
+	if room < 1 {
+		all := append(append(head, entries...), foot...)
+		return fitPanel(all, len(all)-1, len(all)-1, nil, w, c.height)
+	}
+	last := len(entries) - 1
+	mid := fitPanel(entries, last, last, nil, w, room)
+	rows := make([]string, 0, c.height)
+	rows = append(rows, headRows...)
+	rows = append(rows, strings.Split(mid, "\n")...)
+	rows = append(rows, footRows...)
+	return strings.Join(rows, "\n")
 }
 
 func (c CodexTranscript) body() string {
@@ -153,26 +177,26 @@ func (c CodexTranscript) body() string {
 			note + "\n\n" + dim.Render("  enter start session  M close  esc back")
 	}
 
-	meta := c.metaLine()
-	statusLine := c.statusLine()
+	head, entries, foot := c.liveParts()
+	return strings.Join(append(append(head, entries...), foot...), "\n")
+}
 
-	out := []string{header, meta, statusLine, ""}
+// liveParts is a live session's transcript: the header lines, the entries,
+// and the key hints.
+func (c CodexTranscript) liveParts() (head, entries, foot []string) {
+	header := lipgloss.NewStyle().Bold(true).Foreground(ui.BrightGold).Render("CODEX")
+	head = []string{header, c.metaLine(), c.statusLine(), ""}
 
 	if len(c.state.Entries) == 0 {
-		waiting := lipgloss.NewStyle().Foreground(ui.Dim).Render("waiting for first event...")
-		out = append(out, waiting)
+		entries = []string{lipgloss.NewStyle().Foreground(ui.Dim).Render("waiting for first event...")}
 	} else {
-		// Reserve some space for the header/meta lines. Show the last N
-		// entries that fit; transcripts can grow long.
-		budget := max(c.height-6, 5)
-		rendered := c.renderEntries(budget)
-		out = append(out, rendered...)
+		// Render only the newest entries that could fit; fitted() trims
+		// the rest once wrapping is known.
+		entries = c.renderEntries(max(c.height-6, 5))
 	}
 
 	hint := lipgloss.NewStyle().Foreground(ui.Dim).Render(c.hint())
-	out = append(out, "", hint)
-
-	return strings.Join(out, "\n")
+	return head, entries, []string{"", hint}
 }
 
 // hint lists the keys that act on the session in its current state.

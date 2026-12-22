@@ -51,15 +51,18 @@ type GasTownActionMsg struct {
 
 // GasTown renders the Gas Town control surface panel in place of the detail pane.
 type GasTown struct {
-	name        string                     // backend display name ("Gas Town" / "Gas City"); "" reads as Gas Town
-	supports    func(gastown.Feature) bool // the driver's Supports; nil offers everything
-	width       int
-	height      int
-	scrollOff   int // vertical scroll offset (manual, not viewport)
-	status      *gastown.TownStatus
-	env         gastown.Env
-	agentCursor int            // cursor index within the agent list
-	section     GasTownSection // which section has focus
+	name     string                     // backend display name ("Gas Town" / "Gas City"); "" reads as Gas Town
+	supports func(gastown.Feature) bool // the driver's Supports; nil offers everything
+	width    int
+	height   int
+	// selFrom and selTo are the selected item's first and last lines within
+	// the section being rendered; renderContent turns them into body lines
+	// for fitPanel. Render scratch, not state.
+	selFrom, selTo int
+	status         *gastown.TownStatus
+	env            gastown.Env
+	agentCursor    int            // cursor index within the agent list
+	section        GasTownSection // which section has focus
 
 	// Convoy state
 	convoyCursor   int                    // cursor within convoy list
@@ -551,7 +554,6 @@ func (g *GasTown) moveCursorDown() {
 		count := g.AgentCount()
 		if count > 0 && g.agentCursor < count-1 {
 			g.agentCursor++
-			g.ensureVisible()
 		}
 	case SectionConvoys:
 		count := len(g.convoyDetails)
@@ -571,7 +573,6 @@ func (g *GasTown) moveCursorUp() {
 	case SectionAgents:
 		if g.agentCursor > 0 {
 			g.agentCursor--
-			g.ensureVisible()
 		}
 	case SectionConvoys:
 		if g.convoyCursor > 0 {
@@ -588,7 +589,6 @@ func (g *GasTown) jumpTop() {
 	switch g.section {
 	case SectionAgents:
 		g.agentCursor = 0
-		g.scrollOff = 0
 	case SectionConvoys:
 		g.convoyCursor = 0
 	case SectionMail:
@@ -602,7 +602,6 @@ func (g *GasTown) jumpBottom() {
 		count := g.AgentCount()
 		if count > 0 {
 			g.agentCursor = count - 1
-			g.ensureVisible()
 		}
 	case SectionConvoys:
 		count := len(g.convoyDetails)
@@ -617,31 +616,45 @@ func (g *GasTown) jumpBottom() {
 	}
 }
 
-// ensureVisible adjusts scroll offset so the cursor row is on screen.
-func (g *GasTown) ensureVisible() {
-	visibleRows := max(g.height-12, 3)
-
-	if g.agentCursor < g.scrollOff {
-		g.scrollOff = g.agentCursor
-	}
-	if g.agentCursor >= g.scrollOff+visibleRows {
-		g.scrollOff = g.agentCursor - visibleRows + 1
-	}
-}
-
-// View renders the Gas Town panel with border.
+// View renders the Gas Town panel with border, fitted to its height with the
+// selected agent, convoy or message on screen and the key hints pinned below
+// (mg-bfy.8). It used to scroll only the agent list, by a guessed row count,
+// and let everything else run off the bottom.
 func (g GasTown) View() string {
-	content := g.renderContent()
-	// Manual scrolling: split into lines and take the visible window
-	lines := strings.Split(content, "\n")
-	if g.scrollOff > 0 && g.scrollOff < len(lines) {
-		lines = lines[g.scrollOff:]
+	body, from, to := g.renderContent()
+	footer := strings.Split(g.renderHints(), "\n")
+	if g.status == nil {
+		footer = nil
 	}
-	visible := strings.Join(lines, "\n")
-	return ui.GasTownBorder.Height(g.height).Render(visible)
+	return ui.GasTownBorder.Height(g.height).
+		Render(fitPanel(body, from, to, footer, max(g.width-2, 1), g.height))
 }
 
-func (g *GasTown) renderContent() string {
+// markSel records which lines of the section being rendered belong to item
+// cursor, given the section's entries and the entry each item starts at.
+// Entries can hold several lines, so they are counted, not indexed.
+func (g *GasTown) markSel(lines []string, starts []int, cursor int) {
+	if cursor < 0 || cursor >= len(starts) {
+		return
+	}
+	lineOf := func(entry int) int {
+		n := 0
+		for _, l := range lines[:entry] {
+			n += strings.Count(l, "\n") + 1
+		}
+		return n
+	}
+	end := len(lines)
+	if cursor+1 < len(starts) {
+		end = starts[cursor+1]
+	}
+	g.selFrom, g.selTo = lineOf(starts[cursor]), lineOf(end)-1
+}
+
+// renderContent returns the panel's body lines (without the hint footer) and
+// the selected item's first and last line in them; from is -1 when nothing in
+// the body is selected.
+func (g *GasTown) renderContent() (body []string, from, to int) {
 	contentWidth := max(g.width-3, 20) // border (1) + padding (1) + right margin (1)
 
 	if g.status == nil {
@@ -650,44 +663,63 @@ func (g *GasTown) renderContent() string {
 		// tens of seconds) doesn't read as frozen.
 		if g.loadingFrame != "" {
 			spin := lipgloss.NewStyle().Foreground(ui.Gold).Render(g.loadingFrame)
-			return lipgloss.NewStyle().
+			return []string{lipgloss.NewStyle().
 				Width(contentWidth).
 				Foreground(ui.Muted).
-				Render(spin + " Loading " + g.displayName() + " status…")
+				Render(spin + " Loading " + g.displayName() + " status…")}, -1, -1
 		}
 		// A failed fetch with no data to fall back on. Without this the panel
 		// dropped back to the loading/unavailable line and sat there forever,
 		// so an unreachable orchestrator was indistinguishable from a slow one.
 		if g.statusErr != nil {
-			return g.renderStatusError(contentWidth)
+			return []string{g.renderStatusError(contentWidth)}, -1, -1
 		}
 		msg := ui.SymTown + " " + g.displayName() + " not available"
 		if g.env.Available {
 			msg = ui.SymTown + " Loading " + g.displayName() + " status..."
 		}
-		return lipgloss.NewStyle().
+		return []string{lipgloss.NewStyle().
 			Width(contentWidth).
 			Foreground(ui.Muted).
-			Render(msg)
+			Render(msg)}, -1, -1
 	}
 
+	from, to = -1, -1
 	var sections []string
+	// add appends a section; focused says it holds the cursor, so the lines
+	// markSel recorded while rendering it are offset into the body.
+	add := func(section string, focused bool) {
+		if focused {
+			base := 0
+			for _, s := range sections {
+				base += strings.Count(s, "\n") + 1
+			}
+			from, to = base+g.selFrom, base+g.selTo
+		}
+		sections = append(sections, section)
+	}
 
-	sections = append(sections, renderTownHeader(g.displayName(), g.env, g.status))
-	sections = append(sections, g.renderAgentRoster(contentWidth))
+	g.selFrom, g.selTo = -1, -1
+	add(renderTownHeader(g.displayName(), g.env, g.status), false)
+	roster := g.renderAgentRoster(contentWidth) // sets selFrom/selTo first
+	add(roster, g.section == SectionAgents && g.selFrom >= 0)
 
 	if len(g.status.Rigs) > 0 {
 		sections = append(sections, renderRigs(g.status.Rigs, contentWidth))
 	}
 
 	if len(g.convoyDetails) > 0 {
-		sections = append(sections, g.renderConvoyDetails(contentWidth))
+		g.selFrom = -1
+		convoys := g.renderConvoyDetails(contentWidth)
+		add(convoys, g.section == SectionConvoys && g.selFrom >= 0)
 	} else if len(g.status.Convoys) > 0 {
 		sections = append(sections, renderConvoys(g.status.Convoys, contentWidth))
 	}
 
 	if len(g.mailMessages) > 0 {
-		sections = append(sections, g.renderMail(contentWidth))
+		g.selFrom = -1
+		mail := g.renderMail(contentWidth)
+		add(mail, g.section == SectionMail && g.selFrom >= 0)
 	}
 
 	if g.costs != nil {
@@ -710,10 +742,7 @@ func (g *GasTown) renderContent() string {
 		sections = append(sections, g.renderScorecards(contentWidth))
 	}
 
-	// Hint bar at bottom
-	sections = append(sections, g.renderHints())
-
-	return strings.Join(sections, "\n")
+	return strings.Split(strings.Join(sections, "\n"), "\n"), from, to
 }
 
 func renderTownHeader(name string, env gastown.Env, status *gastown.TownStatus) string {
@@ -804,7 +833,9 @@ func (g *GasTown) renderAgentRoster(width int) string {
 	lines = append(lines, lipgloss.NewStyle().Foreground(ui.Dim).Render(
 		"  "+strings.Repeat("─", width-4)))
 
+	var starts []int
 	for i, a := range agents {
+		starts = append(starts, len(lines))
 		isSelected := g.section == SectionAgents && i == g.agentCursor
 
 		// State symbol + color (with breathing dot for working agents)
@@ -897,6 +928,7 @@ func (g *GasTown) renderAgentRoster(width int) string {
 
 		lines = append(lines, row)
 	}
+	g.markSel(lines, starts, g.agentCursor)
 
 	return strings.Join(lines, "\n")
 }
@@ -946,7 +978,9 @@ func (g *GasTown) renderConvoyDetails(width int) string {
 	convoyTitle := "CONVOYS" + ui.Superscript(len(g.convoyDetails))
 	lines = append(lines, ui.SectionDivider(convoyTitle, width, g.section == SectionConvoys))
 
+	var starts []int
 	for i, c := range g.convoyDetails {
+		starts = append(starts, len(lines))
 		isSelected := g.section == SectionConvoys && i == g.convoyCursor
 		isExpanded := i == g.expandedConvoy
 
@@ -1058,6 +1092,7 @@ func (g *GasTown) renderConvoyDetails(width int) string {
 			}
 		}
 	}
+	g.markSel(lines, starts, g.convoyCursor)
 
 	return strings.Join(lines, "\n")
 }
@@ -1080,7 +1115,9 @@ func (g *GasTown) renderMail(width int) string {
 	}
 	lines = append(lines, ui.SectionDivider(titleStr, width, g.section == SectionMail))
 
+	var starts []int
 	for i, m := range g.mailMessages {
+		starts = append(starts, len(lines))
 		isSelected := g.section == SectionMail && i == g.mailCursor
 		isExpanded := i == g.expandedMail
 
@@ -1166,6 +1203,7 @@ func (g *GasTown) renderMail(width int) string {
 			lines = append(lines, "")
 		}
 	}
+	g.markSel(lines, starts, g.mailCursor)
 
 	return strings.Join(lines, "\n")
 }

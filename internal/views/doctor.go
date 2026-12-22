@@ -85,6 +85,19 @@ func (d Doctor) Update(msg tea.Msg) (Doctor, tea.Cmd) {
 // View renders the doctor diagnostics panel.
 func (d Doctor) View() string {
 	var lines []string
+	from, to := -1, -1
+	diagnostics := func() {
+		for i, diag := range d.result.Diagnostics {
+			if i == d.cursor {
+				from = len(lines)
+			}
+			lines = append(lines, d.renderDiagnostic(i, diag)...)
+			if i == d.cursor {
+				to = len(lines) - 1
+			}
+			lines = append(lines, "")
+		}
+	}
 
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(ui.BrightGold)
 
@@ -114,27 +127,21 @@ func (d Doctor) View() string {
 		lines = append(lines, okStyle.Render("  "+ui.SymResolved+" "+summary))
 		lines = append(lines, "")
 		// Still show all checks even when OK
-		for i, diag := range d.result.Diagnostics {
-			lines = append(lines, d.renderDiagnostic(i, diag)...)
-			lines = append(lines, "")
-		}
+		diagnostics()
 	default:
 		warnStyle := lipgloss.NewStyle().Foreground(ui.StatusStalled).Bold(true)
 		header := fmt.Sprintf("DIAGNOSTICS — %s", d.result.Summary)
 		lines = append(lines, warnStyle.Render(header))
 		lines = append(lines, "")
-
-		for i, diag := range d.result.Diagnostics {
-			lines = append(lines, d.renderDiagnostic(i, diag)...)
-			lines = append(lines, "")
-		}
+		diagnostics()
 	}
 
 	// Hint bar
 	hintStyle := lipgloss.NewStyle().Foreground(ui.Dim)
-	lines = append(lines, hintStyle.Render("  D close  R refresh"))
+	footer := []string{hintStyle.Render("  D close  R refresh")}
 
-	content := strings.Join(lines, "\n")
+	// Fit the height with the selected check on screen (mg-bfy.8).
+	content := fitPanel(lines, from, to, footer, max(d.width-2, 1), d.height)
 
 	return ui.DetailBorder.
 		Width(d.width).

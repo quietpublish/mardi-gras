@@ -116,7 +116,8 @@ func (p Problems) Update(msg tea.Msg) (Problems, tea.Cmd) {
 
 // View renders the problems panel.
 func (p Problems) View() string {
-	var lines []string
+	var lines, footer []string
+	from, to := -1, -1
 
 	// Header
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(ui.BrightGold)
@@ -132,7 +133,13 @@ func (p Problems) View() string {
 		lines = append(lines, "")
 
 		for i, prob := range p.problems {
+			if i == p.cursor {
+				from = len(lines)
+			}
 			lines = append(lines, p.renderProblem(i, prob)...)
+			if i == p.cursor {
+				to = len(lines) - 1
+			}
 			lines = append(lines, "") // spacer between problems
 		}
 
@@ -149,10 +156,11 @@ func (p Problems) View() string {
 		if hasDeadRig {
 			hint += "  R recover rig"
 		}
-		lines = append(lines, hintStyle.Render(hint))
+		footer = append(footer, hintStyle.Render(hint))
 	}
 
-	content := strings.Join(lines, "\n")
+	// Fit the height with the selected problem on screen (mg-bfy.8).
+	content := fitPanel(lines, from, to, footer, max(p.width-2, 1), p.height)
 
 	return ui.DetailBorder.
 		Width(p.width).
