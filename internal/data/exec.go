@@ -290,12 +290,48 @@ func gatewaySchemaHint(msg string) string {
 		"  • Keep using the bd release that matches its schema instead of this one.\n"
 }
 
+// proxiedRemoteSchemaHint covers the same direction as migrateConsentHint (bd
+// NEWER than the database) for a proxied-server workspace whose database syncs
+// with a Dolt remote, from bd 1.4.0. There the plain `bd migrate schema`
+// refuses, and the real risk is a second clone migrating the same remote on its
+// own, which forks the schema for good (beads #4259). bd's wording also carries
+// "without explicit consent", so this must run before migrateConsentHint, whose
+// advice is exactly the command bd says refuses here. Its remedy follows bd's
+// own refusal and the 1.4.0 release notes, and names no adopt command, because
+// in this mode bd has none.
+func proxiedRemoteSchemaHint(msg string) string {
+	lower := strings.ToLower(msg)
+	if !strings.Contains(lower, "proxied-server workspace") || !strings.Contains(lower, "syncs with a dolt remote") {
+		return ""
+	}
+	dbV, binV, keepV := "an older schema", "a newer one", "its schema"
+	if m := schemaBehindRe.FindStringSubmatch(msg); m != nil {
+		dbV, binV, keepV = "schema v"+m[1], "v"+m[2], "schema v"+m[1]
+	}
+	return "This is a Beads schema gap, not a connection problem — this bd is NEWER\n" +
+		"than the database (" + dbV + ", this bd uses " + binV + "). This proxied-server\n" +
+		"workspace's database syncs with a Dolt remote that other clones share, so\n" +
+		"the plain `bd migrate schema` refuses here. mg will not migrate it for you.\n\n" +
+		"Choose one:\n\n" +
+		"  • Upgrade the database from ONE clone only. Check with every other clone\n" +
+		"    of that remote first: if two migrate on their own, the schema forks\n" +
+		"    for good, and no bd command can adopt a remote another clone already\n" +
+		"    migrated. Then, with the bd proxy's library clients stopped, run\n" +
+		"    `bd migrate schema --force` on that one clone. It is ONE-WAY. The\n" +
+		"    beads 1.4.0 release notes (Known issues) cover the other clones.\n" +
+		"  • Keep the database as it is: use the bd release that matches " + keepV + "\n" +
+		"    (the one the rest of your setup runs) instead of this one.\n"
+}
+
 // SchemaSkewHint returns remediation text when err carries one of bd's
-// schema-version refusals, or "" for any other failure.
+// schema-version refusals, or "" for any other failure. It reads bd's full
+// stderr when err came from wrapExitError (see hintText), not just the short
+// message a toast shows.
 //
-// A newer bd refusing an older database gets its own advice: migrateConsentHint,
-// or gatewaySchemaHint when a gateway server owns the schema. Both run first,
-// because bd's read-only refusal in that direction also starts "schema version
+// A newer bd refusing an older database gets its own advice:
+// proxiedRemoteSchemaHint, gatewaySchemaHint or migrateConsentHint, in that
+// order, most specific first. They all run before the checks below, because
+// bd's read-only refusal in that direction also starts "schema version
 // mismatch". The rest of this comment is about the opposite direction, where
 // the database is AHEAD.
 //
@@ -313,13 +349,17 @@ func SchemaSkewHint(err error) string {
 	if err == nil {
 		return ""
 	}
-	if hint := gatewaySchemaHint(err.Error()); hint != "" {
+	text := hintText(err)
+	if hint := proxiedRemoteSchemaHint(text); hint != "" {
 		return hint
 	}
-	if hint := migrateConsentHint(err.Error()); hint != "" {
+	if hint := gatewaySchemaHint(text); hint != "" {
 		return hint
 	}
-	if !strings.Contains(strings.ToLower(err.Error()), "schema version mismatch") {
+	if hint := migrateConsentHint(text); hint != "" {
+		return hint
+	}
+	if !strings.Contains(strings.ToLower(text), "schema version mismatch") {
 		return ""
 	}
 
@@ -352,7 +392,7 @@ func SchemaSkewHint(err error) string {
 		"    Upgrade this bd and every clone sharing the store. Do NOT roll back.\n\n" +
 		"Check the version in the message above to tell which applies.\n"
 
-	m := schemaSkewVersionRe.FindStringSubmatch(err.Error())
+	m := schemaSkewVersionRe.FindStringSubmatch(text)
 	if len(m) != 2 {
 		return preamble + ambiguous + stopgap
 	}
@@ -376,7 +416,36 @@ func wrapExitError(prefix string, err error) error {
 	}
 	msg := parseBdStderr(exitErr.Stderr)
 	if msg != "" {
-		return errors.New(prefix + ": " + msg)
+		return &bdError{msg: prefix + ": " + msg, stderr: string(exitErr.Stderr)}
 	}
 	return err
+}
+
+// bdError is what wrapExitError returns. Error() is the short form a toast can
+// show: the first line of bd's stderr, cut to 200 characters. stderr keeps all
+// of it, because bd's refusals put the deciding words late. The proxied-server
+// schema refusal says why the plain migrate command refuses only after the
+// 200-character mark, so a hint that read Error() would never see it.
+//
+// It deliberately has no Unwrap: callers that need the *exec.ExitError (exit
+// codes) already read it from the error they passed in, and exposing it here
+// would change what errors.As finds on every wrapped bd failure.
+type bdError struct {
+	msg    string
+	stderr string
+}
+
+func (e *bdError) Error() string { return e.msg }
+
+// hintText is the text SchemaSkewHint matches against: err's message plus, for
+// a wrapped bd failure, bd's complete stderr. The message comes first, so every
+// pattern still finds what it found in the short form; the stderr adds only
+// what the cut dropped.
+func hintText(err error) string {
+	text := err.Error()
+	var be *bdError
+	if errors.As(err, &be) && be.stderr != "" {
+		text += "\n" + be.stderr
+	}
+	return text
 }

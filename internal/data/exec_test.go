@@ -369,3 +369,98 @@ func TestBdChildEnvDisablesMetricsForReads(t *testing.T) {
 func hasEnv(env []string, want string) bool {
 	return slices.Contains(env, want)
 }
+
+// proxiedRemoteStderr is bd 1.4.x's refusal, verbatim, as a proxied-server
+// workspace whose database syncs with a Dolt remote prints it on stderr: the
+// SchemaBehindError ProxiedRemote wording (beads v1.4.2
+// internal/storage/schema/schema.go) inside the proxied open's
+// "failed to open uow provider" wrapper (cmd/bd/main.go). bd has no JSON form
+// for this refusal, so it arrives as text even under --json.
+const proxiedRemoteStderr = "Error: failed to open uow provider: schema version mismatch: database is at v66, binary expects v74; " +
+	"bd does not migrate a database without explicit consent — this proxied-server workspace's database syncs with a Dolt remote, " +
+	"so the bare `bd migrate schema` refuses here: run `bd migrate schema --force` on ONE clone of that remote only, " +
+	"keep using a bd release that matches schema v66, or set BD_IGNORE_SCHEMA_SKEW=1 to open it anyway " +
+	"(queries that need what the pending migrations add still fail)\n"
+
+// TestSchemaSkewHintProxiedRemote runs the proxied-server refusal through the
+// path the app uses (wrapExitError, then SchemaSkewHint). The plain consent
+// advice, `bd migrate schema` in this workspace, is the command bd says refuses
+// here, and it leaves out the one-clone rule that keeps the schema from forking.
+func TestSchemaSkewHintProxiedRemote(t *testing.T) {
+	err := wrapExitError("bd list --json", &exec.ExitError{Stderr: []byte(proxiedRemoteStderr)})
+	got := SchemaSkewHint(err)
+	for _, want := range []string{"`bd migrate schema --force`", "ONE clone", "forks", "schema v66", "v74", "ONE-WAY", "this bd is NEWER"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("SchemaSkewHint = %q, want it to mention %q", got, want)
+		}
+	}
+	for _, bad := range []string{"run `bd migrate schema` in this workspace", "Upgrade THIS bd", "ahead of the bd binary", "RECOVERY-1.2.1"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("SchemaSkewHint = %q, must not mention %q", got, bad)
+		}
+	}
+}
+
+// TestSchemaSkewHintProxiedRemoteBeyondToastCut pins why SchemaSkewHint reads
+// bd's full stderr. The short message wrapExitError keeps for toasts is cut
+// before "with a Dolt remote", so a hint that matched only Error() would hand
+// this refusal the plain consent advice. If this ever fails because the short
+// form grew, the full-stderr path is still needed for the next long wording.
+func TestSchemaSkewHintProxiedRemoteBeyondToastCut(t *testing.T) {
+	err := wrapExitError("bd list --json", &exec.ExitError{Stderr: []byte(proxiedRemoteStderr)})
+	if strings.Contains(err.Error(), "Dolt remote") {
+		t.Fatalf("short message %q now keeps the deciding words; this test no longer pins the cut", err.Error())
+	}
+	if got := SchemaSkewHint(errors.New(err.Error())); strings.Contains(got, "--force") {
+		t.Errorf("hint from the short message alone = %q; expected it to miss the proxied case", got)
+	}
+	if got := SchemaSkewHint(err); !strings.Contains(got, "--force") {
+		t.Errorf("hint from the wrapped error = %q, want the proxied advice", got)
+	}
+}
+
+// TestSchemaSkewHintThroughWrapExitError runs each schema-behind wording
+// through the app's real path, so a routing change cannot pass on raw strings
+// alone. The toast form (Error()) must stay the short one.
+func TestSchemaSkewHintThroughWrapExitError(t *testing.T) {
+	cases := []struct {
+		name, stderr, want, bad string
+	}{
+		{"proxied remote", proxiedRemoteStderr, "`bd migrate schema --force`", "run `bd migrate schema` in this workspace"},
+		{"gateway", "Error: schema version mismatch: database is at v66, binary expects v74; the gateway server owns this database's schema " +
+			"and bd never migrates it — ask the server administrator to upgrade the database, or keep using a bd release that matches schema v66\n",
+			"administrator", "bd migrate schema"},
+		{"plain consent", "Error: schema version mismatch: database is at v66, binary expects v74; bd does not migrate a database without explicit " +
+			"consent — run `bd migrate schema` in that workspace to migrate, keep using a bd release that matches schema v66, or set " +
+			"BD_IGNORE_SCHEMA_SKEW=1 to open it anyway (queries that need what the pending migrations add still fail)\n",
+			"run `bd migrate schema` in this workspace", "--force"},
+		{"database ahead", "Error: schema version mismatch: database is at v74, binary knows up to v66\n", "Upgrade THIS bd", "bd migrate schema"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := wrapExitError("bd list --json", &exec.ExitError{Stderr: []byte(tc.stderr)})
+			if n := len(err.Error()); n > len("bd list --json: ")+203 {
+				t.Errorf("Error() is %d chars; the toast form must stay cut", n)
+			}
+			got := SchemaSkewHint(err)
+			if !strings.Contains(got, tc.want) {
+				t.Errorf("SchemaSkewHint = %q, want it to mention %q", got, tc.want)
+			}
+			if strings.Contains(got, tc.bad) {
+				t.Errorf("SchemaSkewHint = %q, must not mention %q", got, tc.bad)
+			}
+		})
+	}
+}
+
+// TestWrapExitErrorKeepsExitErrorHidden pins that the wrapped error does not
+// unwrap to the *exec.ExitError. Callers read exit codes from the error they
+// passed in; letting errors.As find it here would change every caller that
+// type-checks a wrapped bd failure.
+func TestWrapExitErrorKeepsExitErrorHidden(t *testing.T) {
+	err := wrapExitError("bd show", &exec.ExitError{Stderr: []byte(`{"error":"issue not found"}`)})
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		t.Error("wrapExitError's result unwraps to *exec.ExitError; it must not")
+	}
+}
