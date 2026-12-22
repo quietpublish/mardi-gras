@@ -108,5 +108,5 @@ func AddDependencyTyped(issueID, dependsOnID, depType string) error {
 	if err := ValidateDepType(depType); err != nil {
 		return err
 	}
-	return execWithTimeout(timeoutShort, "bd", "dep", "add", "--type="+depType, issueID, "--", dependsOnID)
+	return bdWrite("bd dep add", "dep", "add", "--type="+depType, issueID, "--", dependsOnID)
 }

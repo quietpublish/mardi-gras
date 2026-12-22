@@ -755,7 +755,8 @@ func TestProblemJumpSelectsIssue(t *testing.T) {
 }
 
 func TestEditWritesOnlyChangedFields(t *testing.T) {
-	// One bd update per changed field, nothing for the rest (mg-nd2).
+	// One bd update carrying only the changed fields (mg-nd2), as a single
+	// write so the edit lands whole or not at all (mg-bfy.11).
 	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "bd.log")
 	script := "#!/bin/sh\necho \"$@\" >> " + log + "\n"
 	if err := os.WriteFile(filepath.Join(bin, "bd"), []byte(script), 0o755); err != nil {
@@ -767,7 +768,7 @@ func TestEditWritesOnlyChangedFields(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	got, _ := os.ReadFile(log)
-	if want := "update mg-1 --type=bug\nupdate mg-1 --description=two\nlines\n"; string(got) != want {
+	if want := "update mg-1 --type=bug --description=two\nlines\n"; string(got) != want {
 		t.Fatalf("bd calls:\n%s\nwant:\n%s", got, want)
 	}
 }

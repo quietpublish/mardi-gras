@@ -2,7 +2,9 @@ package data
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,10 +121,8 @@ func bdExit(t *testing.T, code int, stderr string) error {
 // the change the guard just caught.
 func TestGuardedUpdateMismatch(t *testing.T) {
 	t.Cleanup(func() { casGuardsUnsupported.Store(false) })
-	runCalls, restoreRun := mockRunCapture(nil, bdExit(t, 13, `Error updating mg-42: status mismatch: mg-42 has status "closed", expected "open"`))
-	defer restoreRun()
-	execCalls, restoreExec := mockExecCapture(nil)
-	defer restoreExec()
+	calls, restore := mockRunGuarded(bdExit(t, 13, `Error updating mg-42: status mismatch: mg-42 has status "closed", expected "open"`))
+	defer restore()
 
 	err := SetStatus("mg-42", StatusOpen, StatusInProgress)
 	if !errors.Is(err, ErrChangedElsewhere) {
@@ -131,8 +131,8 @@ func TestGuardedUpdateMismatch(t *testing.T) {
 	if !strings.Contains(err.Error(), `has status "closed"`) {
 		t.Errorf("err = %q, want bd's mismatch reason", err)
 	}
-	if len(*runCalls) != 1 || len(*execCalls) != 0 {
-		t.Errorf("ran %v then %v, want the guarded write only", *runCalls, *execCalls)
+	if guarded, plain := split(*calls); len(guarded) != 1 || len(plain) != 0 {
+		t.Errorf("ran %v then %v, want the guarded write only", guarded, plain)
 	}
 	if casGuardsUnsupported.Load() {
 		t.Error("a mismatch must not latch the guards off")
@@ -143,39 +143,36 @@ func TestGuardedUpdateMismatch(t *testing.T) {
 // always did, and stops probing for the rest of the process.
 func TestGuardedUpdateFallsBackOnOldBd(t *testing.T) {
 	t.Cleanup(func() { casGuardsUnsupported.Store(false) })
-	runCalls, restoreRun := mockRunCapture(nil, bdExit(t, 1, "Error: unknown flag: --if-assignee"))
-	defer restoreRun()
-	execCalls, restoreExec := mockExecCapture(nil)
-	defer restoreExec()
+	calls, restore := mockRunGuarded(bdExit(t, 1, "Error: unknown flag: --if-assignee"))
+	defer restore()
 
 	for range 2 {
 		if err := SetAssignee("mg-42", "", "alice"); err != nil {
 			t.Fatalf("SetAssignee() = %v, want the unguarded fallback to succeed", err)
 		}
 	}
-	if len(*runCalls) != 1 {
-		t.Errorf("guarded probes = %d, want 1 (latched after the first)", len(*runCalls))
+	guarded, plain := split(*calls)
+	if len(guarded) != 1 {
+		t.Errorf("guarded probes = %d, want 1 (latched after the first)", len(guarded))
 	}
 	want := "bd update mg-42 --assignee=alice"
-	if len(*execCalls) != 2 || strings.Join((*execCalls)[1], " ") != want {
-		t.Errorf("unguarded writes = %v, want two of %q", *execCalls, want)
+	if len(plain) != 2 || strings.Join(plain[1], " ") != want {
+		t.Errorf("unguarded writes = %v, want two of %q", plain, want)
 	}
 }
 
 // Any other failure is reported as is, without a second, unguarded attempt.
 func TestGuardedUpdateOtherFailure(t *testing.T) {
 	t.Cleanup(func() { casGuardsUnsupported.Store(false) })
-	_, restoreRun := mockRunCapture(nil, bdExit(t, 1, "Error: issue mg-42 not found"))
-	defer restoreRun()
-	execCalls, restoreExec := mockExecCapture(nil)
-	defer restoreExec()
+	calls, restore := mockRunGuarded(bdExit(t, 1, "Error: issue mg-42 not found"))
+	defer restore()
 
 	err := SetAssignee("mg-42", "", "alice")
 	if err == nil || errors.Is(err, ErrChangedElsewhere) || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("err = %v, want bd's not-found error", err)
 	}
-	if len(*execCalls) != 0 {
-		t.Errorf("ran %v, want no unguarded retry", *execCalls)
+	if _, plain := split(*calls); len(plain) != 0 {
+		t.Errorf("ran %v, want no unguarded retry", plain)
 	}
 }
 
@@ -525,25 +522,95 @@ func TestPruneClosedArgs(t *testing.T) {
 	}
 }
 
-func TestUpdateTitleArgs(t *testing.T) {
+func TestUpdateIssue(t *testing.T) {
 	calls, restore := mockExecCapture(nil)
 	defer restore()
-
-	if err := UpdateTitle("mg-42", "Switch parade to MQ4"); err != nil {
-		t.Fatalf("UpdateTitle() error = %v", err)
+	title, typ, pri, st, desc := "Switch parade to MQ4", TypeBug, Priority(1), StatusClosed, "two\nlines"
+	err := UpdateIssue("mg-42", IssuePatch{Title: &title, Type: &typ, Priority: &pri, Status: &st, Description: &desc, FromStatus: StatusOpen})
+	if err != nil {
+		t.Fatalf("UpdateIssue() error = %v", err)
 	}
-
-	args := (*calls)[0]
-	if len(args) != 4 || args[0] != "bd" || args[1] != "update" || args[2] != "mg-42" || args[3] != "--title=Switch parade to MQ4" {
-		t.Errorf("args = %v", args)
+	// One write carrying every changed field, guarded by the status mg showed.
+	want := []string{"bd", "update", "mg-42", "--title=Switch parade to MQ4", "--type=bug", "--priority=1", "--status=closed", "--description=two\nlines", "--if-status=open"}
+	if len(*calls) != 1 || strings.Join((*calls)[0], "|") != strings.Join(want, "|") {
+		t.Fatalf("calls = %q\nwant one: %q", *calls, want)
 	}
 }
 
-func TestUpdateTitleRejectsBadID(t *testing.T) {
+func TestUpdateIssueEdgeCaseNoStatusChangeIsUnguarded(t *testing.T) {
+	calls, restore := mockExecCapture(nil)
+	defer restore()
+	title := "New title"
+	if err := UpdateIssue("mg-42", IssuePatch{Title: &title, FromStatus: StatusOpen}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join((*calls)[0], " "); got != "bd update mg-42 --title=New title" {
+		t.Fatalf("call = %q, want no guard when the status does not change", got)
+	}
+}
+
+func TestUpdateIssueEdgeCaseEmptyPatchWritesNothing(t *testing.T) {
+	calls, restore := mockExecCapture(nil)
+	defer restore()
+	if err := UpdateIssue("mg-42", IssuePatch{}); err != nil || len(*calls) != 0 {
+		t.Fatalf("err %v, calls %v: an empty patch should not run bd", err, *calls)
+	}
+}
+
+func TestUpdateIssueRejectsBadID(t *testing.T) {
 	_, restore := mockExecCapture(nil)
 	defer restore()
-	if err := UpdateTitle("", "title"); err == nil {
+	title := "title"
+	if err := UpdateIssue("", IssuePatch{Title: &title}); err == nil {
 		t.Fatal("expected ValidateIssueID error, got nil")
+	}
+}
+
+// fakeBd puts a bd on PATH that logs its arguments and runs body.
+func fakeBd(t *testing.T, body string) (log string) {
+	t.Helper()
+	bin := t.TempDir()
+	log = filepath.Join(t.TempDir(), "bd.log")
+	script := "#!/bin/sh\necho \"$@\" >> " + log + "\n" + body
+	if err := os.WriteFile(filepath.Join(bin, "bd"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	return log
+}
+
+// A failed write reports what bd said, not "exit status 1" (mg-bfy.6).
+func TestWritesKeepBdStderr(t *testing.T) {
+	fakeBd(t, "echo 'Error: mg-1 is already claimed by alice' >&2\nexit 1\n")
+	writes := map[string]func() error{
+		"claim":     func() error { return ClaimIssue("mg-1") },
+		"close":     func() error { return CloseIssue("mg-1") },
+		"status":    func() error { return SetStatus("mg-1", "", StatusClosed) },
+		"priority":  func() error { return SetPriority("mg-1", 1) },
+		"label":     func() error { return AddLabel("mg-1", "x") },
+		"dep":       func() error { return AddDependency("mg-1", "mg-2") },
+		"typed dep": func() error { return AddDependencyTyped("mg-1", "mg-2", "duplicates") },
+	}
+	for name, write := range writes {
+		err := write()
+		if err == nil || !strings.Contains(err.Error(), "already claimed by alice") {
+			t.Errorf("%s: err = %v, want bd's own message", name, err)
+		}
+	}
+}
+
+// A tripped status guard writes nothing: the whole edit is one bd call, so no
+// field lands ahead of the guard (mg-bfy.11).
+func TestUpdateIssueGuardTripWritesNothingElse(t *testing.T) {
+	log := fakeBd(t, "case \"$*\" in *--if-status*) echo 'Error: status is in_progress, not open' >&2; exit 13;; esac\n")
+	title, st := "New title", StatusClosed
+	err := UpdateIssue("mg-1", IssuePatch{Title: &title, Status: &st, FromStatus: StatusOpen})
+	if !errors.Is(err, ErrChangedElsewhere) {
+		t.Fatalf("err = %v, want ErrChangedElsewhere", err)
+	}
+	got, _ := os.ReadFile(log)
+	if lines := strings.Split(strings.TrimSpace(string(got)), "\n"); len(lines) != 1 {
+		t.Fatalf("bd ran %d times:\n%s\nwant one guarded write", len(lines), got)
 	}
 }
 

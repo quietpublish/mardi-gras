@@ -128,7 +128,7 @@ func TestSetStatusRejectsInvalidID(t *testing.T) {
 }
 
 // A child issue's dotted id has to reach bd verbatim. This is the path the TUI
-// edit form takes (editIssueCmd -> SetStatus/UpdateTitle/...), so a rejected
+// edit form takes (editIssueCmd -> UpdateIssue, quick actions -> SetStatus/...), so a rejected
 // dot here is not a cosmetic problem: it is mg refusing to edit any child issue.
 func TestMutatorsPassDottedChildIDToBd(t *testing.T) {
 	for _, id := range []string{"infra-h0xb.9", "infra-h0xb.16", "infra-h0xb.9.1", "my_project-hbu.1", "MyApp-d0g"} {
@@ -141,6 +141,14 @@ func TestMutatorsPassDottedChildIDToBd(t *testing.T) {
 		}
 		if len(got) != 1 || len(got[0]) != 4 || got[0][1] != "update" || got[0][2] != id {
 			t.Errorf("SetStatus(%q) ran %v, want bd update %s --status=open", id, got, id)
+		}
+		title := "t"
+		calls, restore = mockExecCapture(nil)
+		err = UpdateIssue(id, IssuePatch{Title: &title})
+		got = *calls
+		restore()
+		if err != nil || len(got) != 1 || got[0][2] != id {
+			t.Errorf("UpdateIssue(%q) = %v, ran %v", id, err, got)
 		}
 	}
 }
