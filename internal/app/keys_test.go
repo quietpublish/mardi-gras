@@ -768,7 +768,7 @@ func TestEditWritesOnlyChangedFields(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	got, _ := os.ReadFile(log)
-	if want := "update mg-1 --type=bug --description=two\nlines\n"; string(got) != want {
+	if want := "update mg-1 --type=bug --description=two\nlines --json\n"; string(got) != want {
 		t.Fatalf("bd calls:\n%s\nwant:\n%s", got, want)
 	}
 }

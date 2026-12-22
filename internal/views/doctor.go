@@ -16,6 +16,10 @@ type Doctor struct {
 	height int
 	result *data.DoctorResult
 	cursor int
+	// refusal is a schema change bd refused at runtime: its error and the
+	// options to choose from (data.SchemaSkewHint). Shown above the
+	// diagnostics until cleared.
+	refusalErr, refusalHint string
 }
 
 // NewDoctor creates a Doctor panel.
@@ -34,6 +38,15 @@ func (d *Doctor) SetResult(result *data.DoctorResult) {
 	d.result = result
 	d.cursor = 0
 }
+
+// SetRefusal shows a schema change bd refused, with what to do about it.
+// Empty strings clear it.
+func (d *Doctor) SetRefusal(errText, hint string) {
+	d.refusalErr, d.refusalHint = errText, hint
+}
+
+// HasRefusal reports whether a refusal is shown.
+func (d Doctor) HasRefusal() bool { return d.refusalHint != "" }
 
 // HasResult returns true if a diagnostic result has been loaded.
 func (d *Doctor) HasResult() bool {
@@ -74,6 +87,14 @@ func (d Doctor) View() string {
 	var lines []string
 
 	headerStyle := lipgloss.NewStyle().Bold(true).Foreground(ui.BrightGold)
+
+	if d.refusalHint != "" {
+		warn := lipgloss.NewStyle().Foreground(ui.StatusStalled).Bold(true)
+		lines = append(lines, warn.Render("BD REFUSED A SCHEMA CHANGE"), "")
+		lines = append(lines, lipgloss.NewStyle().Foreground(ui.Dim).Width(max(d.width-4, 20)).Render(d.refusalErr), "")
+		lines = append(lines, strings.Split(strings.TrimRight(d.refusalHint, "\n"), "\n")...)
+		lines = append(lines, "")
+	}
 
 	switch {
 	case d.result == nil:

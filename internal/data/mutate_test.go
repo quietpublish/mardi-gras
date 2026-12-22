@@ -91,7 +91,7 @@ func TestSetStatusArgs(t *testing.T) {
 }
 
 func TestSetStatusGuardedArgs(t *testing.T) {
-	calls, restore := mockRunCapture(nil, nil)
+	calls, restore := mockExecCapture(nil)
 	defer restore()
 	if err := SetStatus("mg-42", StatusOpen, StatusInProgress); err != nil {
 		t.Fatalf("SetStatus() error = %v", err)
@@ -375,7 +375,7 @@ func TestAddNoteExecError(t *testing.T) {
 // --- SetAssignee tests ---
 
 func TestSetAssigneeArgs(t *testing.T) {
-	calls, restore := mockRunCapture(nil, nil)
+	calls, restore := mockExecCapture(nil)
 	defer restore()
 	err := SetAssignee("mg-42", "", "alice")
 	if err != nil {
@@ -621,5 +621,49 @@ func TestCloseAndClaimNextEdgeCaseUnreadableOutput(t *testing.T) {
 	_, err := CloseAndClaimNext("mg-42")
 	if !errors.Is(err, ErrClaimUnreadable) {
 		t.Fatalf("err = %v, want ErrClaimUnreadable", err)
+	}
+}
+
+// Under --json, bd 1.4's close, label add, dep add and comments add print
+// their error as JSON on stdout and leave stderr empty; update prints a plain
+// line and a JSON object on stderr. Both reach the error (mg-bfy.10).
+func TestWritesReadBdJSONErrorFromEitherStream(t *testing.T) {
+	fakeBd(t, `case "$1" in
+update) echo 'Error updating mg-1: issue not claimable: status in_progress' >&2
+        echo '{"error":"1 of 1 issues failed to update","failed":[{"id":"mg-1","error":"updating issue: issue not claimable"}],"schema_version":1}' >&2 ;;
+*) printf '{\n  "error": "resolving ID mg-1: no issue found matching \\"mg-1\\"",\n  "schema_version": 1\n}\n' ;;
+esac
+exit 1
+`)
+	if err := ClaimIssue("mg-1"); err == nil || !strings.Contains(err.Error(), "issue not claimable") {
+		t.Errorf("claim: err = %v, want the update reason from stderr", err)
+	}
+	for name, write := range map[string]func() error{
+		"close": func() error { return CloseIssue("mg-1") },
+		"label": func() error { return AddLabel("mg-1", "x") },
+		"dep":   func() error { return AddDependency("mg-1", "mg-2") },
+	} {
+		if err := write(); err == nil || !strings.Contains(err.Error(), "no issue found matching") {
+			t.Errorf("%s: err = %v, want bd's JSON error from stdout", name, err)
+		}
+	}
+}
+
+// bd raises remote_migrate_gate only on writes, and prints its options only
+// under --json. A refused write now carries them to SchemaSkewHint
+// (mg-bfy.10).
+func TestWriteSchemaRefusalCarriesOptions(t *testing.T) {
+	gate := filepath.Join(t.TempDir(), "gate.json")
+	if err := os.WriteFile(gate, []byte(remoteGateStderr), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeBd(t, `case "$*" in *--json*) cat '`+gate+`' >&2 ;; *) echo 'Error: refusing to auto-apply 8 pending schema migrations' >&2 ;; esac
+exit 1
+`)
+	t.Setenv("PATH", os.Getenv("PATH")+":/bin:/usr/bin") // the shim uses cat
+	err := SetPriority("mg-1", 1)
+	hint := SchemaSkewHint(err)
+	if !strings.Contains(hint, "bd bootstrap") || !strings.Contains(hint, "bd migrate --force") {
+		t.Fatalf("hint = %q, want bd's options", hint)
 	}
 }

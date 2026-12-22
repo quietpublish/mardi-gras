@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
 )
@@ -30,11 +31,11 @@ var casGuardsUnsupported atomic.Bool
 // the unguarded write, which is what mg always did before.
 func guardedUpdate(issueID string, sets []string, guard string) error {
 	if !casGuardsUnsupported.Load() {
-		_, err := runWithTimeout(timeoutShort, "bd", append(append([]string{"update", issueID}, sets...), guard)...)
+		out, err := runWithTimeout(timeoutShort, "bd", append(append([]string{"update", issueID}, sets...), guard, "--json")...)
 		if err == nil {
 			return nil
 		}
-		wrapped := wrapExitError("bd update", err)
+		wrapped := wrapWriteError("bd update", out, err)
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == exitGuardMismatch {
 			return fmt.Errorf("%w: %w", ErrChangedElsewhere, wrapped)
@@ -48,13 +49,24 @@ func guardedUpdate(issueID string, sets []string, guard string) error {
 	return bdWrite("bd update", append([]string{"update", issueID}, sets...)...)
 }
 
-// bdWrite runs a bd write. Its error keeps bd's stderr, as a read's does:
-// Output() leaves it on the ExitError for wrapExitError. The writes used to
-// discard it, so a claim conflict or a schema refusal reached the toast as
-// "exit status 1" (mg-bfy.6).
+// bdWrite runs a bd write under --json. Its error keeps bd's output, as a
+// read's does; the writes used to discard it, so a claim conflict or a schema
+// refusal reached the toast as "exit status 1" (mg-bfy.6). --json is what
+// makes bd print a schema refusal's options (remote_migrate_gate, raised only
+// on writes) as JSON mg can show; without it they never arrived (mg-bfy.10).
 func bdWrite(label string, args ...string) error {
-	_, err := runWithTimeout(timeoutShort, "bd", args...)
-	return wrapExitError(label, err)
+	out, err := runWithTimeout(timeoutShort, "bd", withJSON(args)...)
+	return wrapWriteError(label, out, err)
+}
+
+// withJSON adds --json ahead of any "--": after it, bd reads the flag as one
+// more positional argument and refuses the write (dep add: "requires 2
+// arg(s), only received 3").
+func withJSON(args []string) []string {
+	if i := slices.Index(args, "--"); i >= 0 {
+		return slices.Concat(args[:i], []string{"--json"}, args[i:])
+	}
+	return append(slices.Clone(args), "--json")
 }
 
 // IssuePatch is an edit to several fields of one issue. A nil field is left

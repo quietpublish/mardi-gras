@@ -431,6 +431,24 @@ func wrapExitError(prefix string, err error) error {
 	return err
 }
 
+// wrapWriteError is wrapExitError for a write run under --json. bd 1.4 is not
+// consistent about where that error goes: update writes it to stderr, after a
+// plain line, but close, label add, dep add and comments add write it to
+// stdout and leave stderr empty. So stderr is read first and stdout second.
+func wrapWriteError(prefix string, stdout []byte, err error) error {
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		return err
+	}
+	if msg := parseBdStderr(exitErr.Stderr); msg != "" {
+		return &bdError{msg: prefix + ": " + msg, stderr: string(exitErr.Stderr)}
+	}
+	if msg := parseBdStderr(stdout); msg != "" {
+		return &bdError{msg: prefix + ": " + msg, stderr: string(stdout)}
+	}
+	return err
+}
+
 // bdError is what wrapExitError returns. Error() is the short form a toast can
 // show: the first line of bd's stderr, cut to 200 characters. stderr keeps all
 // of it, because bd's refusals put the deciding words late. The proxied-server
