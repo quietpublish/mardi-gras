@@ -726,53 +726,42 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 
 	// Multi-select checkbox
 	selectPrefix := ""
-	selectWidth := 0
 	if len(p.Selected) > 0 {
 		if p.Selected[issue.ID] {
 			selectPrefix = lipgloss.NewStyle().Foreground(ui.BrightGold).Bold(true).Render(ui.SymSelected) + " "
 		} else {
 			selectPrefix = lipgloss.NewStyle().Foreground(ui.Dim).Render(ui.SymUnselected) + " "
 		}
-		selectWidth = 2
 	}
 
 	// Change indicator dot
 	changePrefix := ""
-	changeWidth := 0
 	if p.ChangedIDs != nil && p.ChangedIDs[issue.ID] {
 		changePrefix = lipgloss.NewStyle().Foreground(ui.BrightGold).Render(ui.SymChanged) + " "
-		changeWidth = 2
 	}
 
 	// Orphan indicator (dead rig)
 	orphanPrefix := ""
-	orphanWidth := 0
 	if p.OrphanedIDs != nil && p.OrphanedIDs[issue.ID] {
 		orphanPrefix = lipgloss.NewStyle().Foreground(ui.StatusStalled).Render(ui.SymDeadRig) + " "
-		orphanWidth = 2
 	}
 
 	// Zombie indicator (dead agent session, not a full dead rig)
 	zombiePrefix := ""
-	zombieWidth := 0
-	if p.ZombieIDs != nil && p.ZombieIDs[issue.ID] && orphanWidth == 0 {
+	if p.ZombieIDs != nil && p.ZombieIDs[issue.ID] && orphanPrefix == "" {
 		zombiePrefix = lipgloss.NewStyle().Foreground(ui.StatusStalled).Render(ui.SymZombie) + " "
-		zombieWidth = 2
 	}
 
 	// Focus-mode rank: the judge's urgency as a heat-coloured ›
 	rankPrefix := ""
-	rankWidth := 0
 	if p.Ranks != nil {
 		if u, ok := p.Ranks[issue.ID]; ok {
 			rankPrefix = ui.GradientHeat.At(int(u/3*100)).Render(ui.SymRank) + " "
-			rankWidth = 2
 		}
 	}
 
 	// Agent badge prefix
 	agentPrefix := ""
-	agentWidth := 0
 	if p.ActiveAgents != nil {
 		if _, active := p.ActiveAgents[issue.ID]; active {
 			if p.TownStatus != nil {
@@ -780,15 +769,12 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 				if a := p.TownStatus.AgentForIssue(issue.ID); a != nil {
 					label := fmt.Sprintf("%s %s", ui.SymAgent, a.Name)
 					agentPrefix = ui.AgentBadge.Render(label) + " "
-					agentWidth = len(a.Name) + 2 // symbol + space + name + space
 				} else {
 					agentPrefix = ui.AgentBadge.Render(ui.SymAgent) + " "
-					agentWidth = 2
 				}
 			} else {
 				// Tmux-only: generic badge
 				agentPrefix = ui.AgentBadge.Render(ui.SymAgent) + " "
-				agentWidth = 2
 			}
 		}
 	}
@@ -799,21 +785,18 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 	// depth 0 rather than appearing to belong to whatever row precedes it.
 	depth := item.Depth
 	indent := strings.Repeat("  ", depth)
-	indentWidth := depth * 2
 
 	// Due date badge. Under width pressure the badge compresses ("▲151d")
 	// so it never crowds out the title (audit #2).
 	innerWidth := p.Width - 4 // │ + space + content + space + │
 	compactBadges := innerWidth < 70
 	dueBadge := ""
-	dueWidth := 0
 	if issue.IsOverdue() {
 		label := fmt.Sprintf("%s %s", ui.SymOverdue, issue.DueLabel())
 		if compactBadges {
 			label = ui.SymOverdue + strings.Fields(issue.DueLabel())[0]
 		}
 		dueBadge = " " + ui.OverdueBadge.Render(label)
-		dueWidth = lipgloss.Width(dueBadge)
 	} else if issue.DueAt != nil && issue.Status != data.StatusClosed {
 		days := int(time.Until(*issue.DueAt).Hours() / 24)
 		if days <= 3 {
@@ -822,35 +805,28 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 				label = ui.SymDueDate + strings.Fields(issue.DueLabel())[0]
 			}
 			dueBadge = " " + ui.DueSoonBadge.Render(label)
-			dueWidth = lipgloss.Width(dueBadge)
 		}
 	}
 
 	// Deferred badge
 	deferBadge := ""
-	deferWidth := 0
 	if issue.IsDeferred() {
 		deferBadge = " " + ui.DeferredStyle.Render(ui.SymDeferred)
-		deferWidth = 2
 	}
 
 	// Comment badge — shows that an issue carries discussion without opening
 	// it. Free from `bd list --json`, so it costs no extra CLI call. Width is
 	// measured rather than assumed, since the glyph is wide.
 	commentBadge := ""
-	commentWidth := 0
 	if issue.CommentCount > 0 {
 		label := ui.SymComment + strconv.Itoa(issue.CommentCount)
 		commentBadge = " " + ui.CommentBadge.Render(label)
-		commentWidth = lipgloss.Width(commentBadge)
 	}
 
 	// Fold badge — a collapsed parent says how many rows it hides (z).
 	foldBadge := ""
-	foldWidth := 0
 	if item.Hidden > 0 {
 		foldBadge = " " + ui.FoldBadge.Render(ui.SymFolded+"+"+strconv.Itoa(item.Hidden))
-		foldWidth = lipgloss.Width(foldBadge)
 	}
 
 	// Build the "next blocker" hint for stalled issues
@@ -862,55 +838,6 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 		} else {
 			rawHint = fmt.Sprintf(" %s missing %s", ui.SymNextArrow, eval.NextBlockerID)
 		}
-	}
-
-	// Reserve a floor for the title before spending width on the blocker
-	// hint: the issue's own title is the primary scent, the hint is context
-	// (audit #2). The hint degrades to id-only before character truncation.
-	titleFloor := min(lipgloss.Width(issue.Title), max(innerWidth/3, 12))
-	maxHint := innerWidth - 16 - titleFloor - agentWidth - rankWidth - indentWidth - dueWidth - deferWidth - commentWidth - foldWidth - orphanWidth - zombieWidth
-	if maxHint < 0 {
-		maxHint = 0
-	}
-
-	if lipgloss.Width(rawHint) > maxHint && isBlocked && eval.NextBlockerID != "" {
-		idOnly := fmt.Sprintf(" %s %s", ui.SymNextArrow, eval.NextBlockerID)
-		if lipgloss.Width(idOnly) <= maxHint {
-			rawHint = idOnly
-		}
-	}
-	// Below ~10 cells a truncated hint is just fragments — drop it instead.
-	if maxHint < 10 {
-		rawHint = ""
-	} else if lipgloss.Width(rawHint) > maxHint {
-		rawHint = truncate(rawHint, maxHint)
-	}
-
-	hint := ""
-	if rawHint != "" {
-		hint = hintStyle.Render(rawHint)
-	}
-
-	hintLen := lipgloss.Width(hint)
-	maxTitle := innerWidth - 16 - hintLen - agentWidth - rankWidth - changeWidth - selectWidth - indentWidth - dueWidth - deferWidth - commentWidth - foldWidth - orphanWidth - zombieWidth
-	if maxTitle < 0 {
-		maxTitle = 0
-	}
-	title := truncate(issue.Title, maxTitle)
-
-	// Apply dim styling to deferred issue titles, or highlight fuzzy matches
-	var renderedTitle string
-	if indices, ok := p.MatchHighlights[issue.ID]; ok && len(indices) > 0 {
-		renderedTitle = ui.HighlightMatches(title, indices, maxTitle)
-	} else {
-		titleStyle := lipgloss.NewStyle()
-		if issue.IsDeferred() {
-			titleStyle = ui.DeferredStyle
-		}
-		if isClosed {
-			titleStyle = lipgloss.NewStyle().Foreground(ui.Muted)
-		}
-		renderedTitle = titleStyle.Render(title)
 	}
 
 	// Age-based color for issue ID (fresh=green, aging=gold, stale=red);
@@ -926,20 +853,57 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 		renderedID = idStyle.Render(issue.ID)
 	}
 
-	line := fmt.Sprintf("%s%s %s%s%s%s%s%s%s %s %s",
-		indent,
-		symStr,
-		selectPrefix,
-		changePrefix,
-		orphanPrefix,
-		zombiePrefix,
-		agentPrefix,
-		rankPrefix,
-		renderedID,
-		renderedTitle,
-		prioStr,
-	)
-	line += foldBadge + dueBadge + deferBadge + commentBadge + hint
+	// Everything on the row but the title and the hint, measured as rendered.
+	// The budgets used to be summed by hand around a fixed 16 cells: an agent
+	// name counted in bytes, an ID assumed short, a title cut by runes, so a
+	// wide title pushed the priority badge off the row (mg-bfy.16).
+	prefix := indent + symStr + " " + selectPrefix + changePrefix + orphanPrefix + zombiePrefix + agentPrefix + rankPrefix + renderedID + " "
+	suffix := " " + prioStr + foldBadge + dueBadge + deferBadge + commentBadge
+	fixed := 2 + lipgloss.Width(prefix) + lipgloss.Width(suffix) // 2: the cursor column
+
+	// Reserve a floor for the title before spending width on the blocker
+	// hint: the issue's own title is the primary scent, the hint is context
+	// (audit #2). The hint degrades to id-only before character truncation.
+	titleFloor := min(lipgloss.Width(issue.Title), max(innerWidth/3, 12))
+	maxHint := max(innerWidth-fixed-titleFloor, 0)
+
+	if lipgloss.Width(rawHint) > maxHint && isBlocked && eval.NextBlockerID != "" {
+		idOnly := fmt.Sprintf(" %s %s", ui.SymNextArrow, eval.NextBlockerID)
+		if lipgloss.Width(idOnly) <= maxHint {
+			rawHint = idOnly
+		}
+	}
+	// Below ~10 cells a truncated hint is just fragments — drop it instead.
+	if maxHint < 10 {
+		rawHint = ""
+	} else if lipgloss.Width(rawHint) > maxHint {
+		rawHint = ansi.Truncate(rawHint, maxHint, "...")
+	}
+
+	hint := ""
+	if rawHint != "" {
+		hint = hintStyle.Render(rawHint)
+	}
+
+	maxTitle := max(innerWidth-fixed-lipgloss.Width(hint), 0)
+	title := ansi.Truncate(issue.Title, maxTitle, "...") // by display width, not runes
+
+	// Apply dim styling to deferred issue titles, or highlight fuzzy matches
+	var renderedTitle string
+	if indices, ok := p.MatchHighlights[issue.ID]; ok && len(indices) > 0 {
+		renderedTitle = ui.HighlightMatches(title, indices, 0) // title is already cut to fit
+	} else {
+		titleStyle := lipgloss.NewStyle()
+		if issue.IsDeferred() {
+			titleStyle = ui.DeferredStyle
+		}
+		if isClosed {
+			titleStyle = lipgloss.NewStyle().Foreground(ui.Muted)
+		}
+		renderedTitle = titleStyle.Render(title)
+	}
+
+	line := prefix + renderedTitle + suffix + hint
 
 	leftBorder := sec.BorderVertical
 	rightBorder := sec.BorderVertical
