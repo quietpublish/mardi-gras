@@ -67,7 +67,9 @@ cd mardi-gras
 make build      # → ./mg
 ```
 
-You need a Beads project. With `bd` on your `PATH`, mg talks to it directly. Without it, mg falls back to reading `.beads/issues.jsonl`.
+You need a Beads project. With `bd` on your `PATH`, mg talks to it directly. Without it, mg falls back to reading `.beads/issues.jsonl`, read-only.
+
+**Upgrading bd?** bd 1.4 changes the database schema, and the change is one-way. bd makes it the first time any `bd` command reads the store, and mg's startup `bd list` counts. When bd asks first, mg shows bd's own options and their risks under `D`. But on a store where bd runs its own local Dolt server, bd 1.4.2 migrates without asking. If you might need to go back to an older bd, back up `.beads/` before the first run after upgrading.
 
 ## Sixty seconds in
 
