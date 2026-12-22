@@ -28,11 +28,9 @@ var casGuardsUnsupported atomic.Bool
 // the field still holds the value mg last showed, and exits 13 otherwise, which
 // becomes ErrChangedElsewhere. On a bd too old for the guards it falls back to
 // the unguarded write, which is what mg always did before.
-func guardedUpdate(issueID, set, guard string) error {
+func guardedUpdate(issueID string, sets []string, guard string) error {
 	if !casGuardsUnsupported.Load() {
-		// runWithTimeout, not execWithTimeout: Output() keeps bd's stderr on the
-		// ExitError, so the mismatch reason reaches the toast.
-		_, err := runWithTimeout(timeoutShort, "bd", "update", issueID, set, guard)
+		_, err := runWithTimeout(timeoutShort, "bd", append(append([]string{"update", issueID}, sets...), guard)...)
 		if err == nil {
 			return nil
 		}
@@ -47,7 +45,62 @@ func guardedUpdate(issueID, set, guard string) error {
 		}
 		casGuardsUnsupported.Store(true)
 	}
-	return execWithTimeout(timeoutShort, "bd", "update", issueID, set)
+	return bdWrite("bd update", append([]string{"update", issueID}, sets...)...)
+}
+
+// bdWrite runs a bd write. Its error keeps bd's stderr, as a read's does:
+// Output() leaves it on the ExitError for wrapExitError. The writes used to
+// discard it, so a claim conflict or a schema refusal reached the toast as
+// "exit status 1" (mg-bfy.6).
+func bdWrite(label string, args ...string) error {
+	_, err := runWithTimeout(timeoutShort, "bd", args...)
+	return wrapExitError(label, err)
+}
+
+// IssuePatch is an edit to several fields of one issue. A nil field is left
+// alone. FromStatus is the status mg showed; it guards the edit when Status
+// changes, as SetStatus does.
+type IssuePatch struct {
+	Title       *string
+	Type        *IssueType
+	Priority    *Priority
+	Status      *Status
+	Description *string
+	FromStatus  Status
+}
+
+// UpdateIssue writes a patch as one `bd update`, so an edit lands whole or
+// not at all. Writing it field by field let the status guard trip after the
+// title had already been saved, and the toast then said the edit was not
+// saved (mg-bfy.11). With a status change and a FromStatus, bd refuses the
+// whole edit with ErrChangedElsewhere if the status has moved on since.
+func UpdateIssue(issueID string, p IssuePatch) error {
+	if err := ValidateIssueID(issueID); err != nil {
+		return err
+	}
+	var sets []string
+	if p.Title != nil {
+		sets = append(sets, "--title="+sanitizeText(*p.Title, maxTextLen))
+	}
+	if p.Type != nil {
+		sets = append(sets, "--type="+sanitizeText(string(*p.Type), maxTextLen))
+	}
+	if p.Priority != nil {
+		sets = append(sets, fmt.Sprintf("--priority=%d", *p.Priority))
+	}
+	if p.Status != nil {
+		sets = append(sets, "--status="+string(*p.Status))
+	}
+	if p.Description != nil {
+		sets = append(sets, "--description="+sanitizeText(*p.Description, maxTextLen))
+	}
+	if len(sets) == 0 {
+		return nil
+	}
+	if p.Status != nil && p.FromStatus != "" {
+		return guardedUpdate(issueID, sets, "--if-status="+string(p.FromStatus))
+	}
+	return bdWrite("bd update", append([]string{"update", issueID}, sets...)...)
 }
 
 // SetStatus runs `bd update <id> --status=<to>` to change an issue's status.
@@ -59,9 +112,9 @@ func SetStatus(issueID string, from, to Status) error {
 		return err
 	}
 	if from == "" {
-		return execWithTimeout(timeoutShort, "bd", "update", issueID, "--status="+string(to))
+		return bdWrite("bd update", "update", issueID, "--status="+string(to))
 	}
-	return guardedUpdate(issueID, "--status="+string(to), "--if-status="+string(from))
+	return guardedUpdate(issueID, []string{"--status=" + string(to)}, "--if-status="+string(from))
 }
 
 // ClaimIssue runs `bd update <id> --claim` to atomically set assignee and status to in_progress.
@@ -70,7 +123,7 @@ func ClaimIssue(issueID string) error {
 	if err := ValidateIssueID(issueID); err != nil {
 		return err
 	}
-	return execWithTimeout(timeoutShort, "bd", "update", issueID, "--claim")
+	return bdWrite("bd update", "update", issueID, "--claim")
 }
 
 // ClaimNextReady runs `bd ready --claim --json` to atomically claim the highest-priority
@@ -96,7 +149,7 @@ func CloseIssue(issueID string) error {
 	if err := ValidateIssueID(issueID); err != nil {
 		return err
 	}
-	return execWithTimeout(timeoutShort, "bd", "close", issueID)
+	return bdWrite("bd close", "close", issueID)
 }
 
 // CloseAndClaimNext runs `bd close --claim-next --json <id>` and returns the
@@ -132,7 +185,7 @@ func SetPriority(issueID string, priority Priority) error {
 	if err := ValidateIssueID(issueID); err != nil {
 		return err
 	}
-	return execWithTimeout(timeoutShort, "bd", "update", issueID, fmt.Sprintf("--priority=%d", priority))
+	return bdWrite("bd update", "update", issueID, fmt.Sprintf("--priority=%d", priority))
 }
 
 // CreateIssue runs `bd create` with the given parameters and returns the new issue ID.
@@ -150,32 +203,6 @@ func CreateIssue(title string, issueType IssueType, priority Priority) (string, 
 	}
 	// bd create prints the new issue ID
 	return strings.TrimSpace(string(out)), nil
-}
-
-// UpdateTitle runs `bd update <id> --title=<title>` to change an issue's title.
-func UpdateTitle(issueID, title string) error {
-	if err := ValidateIssueID(issueID); err != nil {
-		return err
-	}
-	title = sanitizeText(title, maxTextLen)
-	return execWithTimeout(timeoutShort, "bd", "update", issueID, "--title="+title)
-}
-
-// SetType runs `bd update <id> --type=<type>` to change an issue's type.
-func SetType(issueID string, issueType IssueType) error {
-	if err := ValidateIssueID(issueID); err != nil {
-		return err
-	}
-	return execWithTimeout(timeoutShort, "bd", "update", issueID, "--type="+sanitizeText(string(issueType), maxTextLen))
-}
-
-// UpdateDescription runs `bd update <id> --description=<text>` to replace an
-// issue's description; an empty one clears it.
-func UpdateDescription(issueID, description string) error {
-	if err := ValidateIssueID(issueID); err != nil {
-		return err
-	}
-	return execWithTimeout(timeoutShort, "bd", "update", issueID, "--description="+sanitizeText(description, maxTextLen))
 }
 
 // AddComment runs `bd comments add <id> -- <body>` to add a comment to an issue.
@@ -208,7 +235,7 @@ func SetAssignee(issueID, from, to string) error {
 	}
 	to = sanitizeText(to, maxTextLen)
 	from = sanitizeText(from, maxTextLen)
-	return guardedUpdate(issueID, "--assignee="+to, "--if-assignee="+from)
+	return guardedUpdate(issueID, []string{"--assignee=" + to}, "--if-assignee="+from)
 }
 
 // AddLabel runs `bd label add <id> -- <label>` to add a label to an issue.
@@ -217,7 +244,7 @@ func AddLabel(issueID, label string) error {
 		return err
 	}
 	label = sanitizeText(label, maxTextLen)
-	return execWithTimeout(timeoutShort, "bd", "label", "add", issueID, "--", label)
+	return bdWrite("bd label add", "label", "add", issueID, "--", label)
 }
 
 // PrunePreview runs `bd prune --older-than <age> --dry-run` and returns
@@ -260,7 +287,7 @@ func AddDependency(issueID, dependsOnID string) error {
 	if err := ValidateIssueID(dependsOnID); err != nil {
 		return err
 	}
-	return execWithTimeout(timeoutShort, "bd", "dep", "add", issueID, "--", dependsOnID)
+	return bdWrite("bd dep add", "dep", "add", issueID, "--", dependsOnID)
 }
 
 // BranchName generates a git branch name from an issue.

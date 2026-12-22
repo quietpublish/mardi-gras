@@ -49,15 +49,6 @@ var runWithTimeout = func(timeout time.Duration, name string, args ...string) ([
 	return cmd.Output()
 }
 
-// execWithTimeout executes a command with a context timeout, discarding output.
-var execWithTimeout = func(timeout time.Duration, name string, args ...string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = bdChildEnv(name, args)
-	return cmd.Run()
-}
-
 // bdChildEnv returns the child process environment. For `bd`, it pins
 // `BD_JSON_ENVELOPE=0` so a user's shell setting cannot flip bd's --json
 // output into the envelope form that mg does not yet parse, and pins

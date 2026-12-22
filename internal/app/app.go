@@ -380,30 +380,34 @@ func NewWithGuard(issues []data.Issue, source data.Source, blockingTypes map[str
 // rather than full width (audit #8).
 func (m Model) formBoxWidth() int { return min(m.width-8, 64) }
 
-// editIssueCmd writes the fields the edit form changed, one bd update each,
-// stopping at the first failure.
+// editIssueCmd writes the fields the edit form changed as one bd update, so
+// the edit lands whole or not at all (mg-bfy.11).
 func editIssueCmd(r components.EditFormResult) tea.Cmd {
 	return func() tea.Msg {
-		id := r.IssueID
-		steps := []struct {
-			field string
-			write func() error
-		}{
-			{"title", func() error { return data.UpdateTitle(id, r.Title) }},
-			{"type", func() error { return data.SetType(id, data.IssueType(r.Type)) }},
-			{"priority", func() error { return data.SetPriority(id, components.ParsePriority(r.Priority)) }},
-			{"status", func() error { return data.SetStatus(id, data.Status(r.FromStatus), data.Status(r.Status)) }},
-			{"description", func() error { return data.UpdateDescription(id, r.Description) }},
+		var p data.IssuePatch
+		if r.Has("title") {
+			p.Title = &r.Title
 		}
-		for _, s := range steps {
-			if !r.Has(s.field) {
-				continue
-			}
-			if err := s.write(); err != nil {
-				return mutateResultMsg{issueID: id, action: "edit " + s.field, err: err}
-			}
+		if r.Has("type") {
+			t := data.IssueType(r.Type)
+			p.Type = &t
 		}
-		return mutateResultMsg{issueID: id, action: "updated " + strings.Join(r.Changed, ", ")}
+		if r.Has("priority") {
+			pr := components.ParsePriority(r.Priority)
+			p.Priority = &pr
+		}
+		if r.Has("status") {
+			st := data.Status(r.Status)
+			p.Status, p.FromStatus = &st, data.Status(r.FromStatus)
+		}
+		if r.Has("description") {
+			p.Description = &r.Description
+		}
+		action := "updated " + strings.Join(r.Changed, ", ")
+		if err := data.UpdateIssue(r.IssueID, p); err != nil {
+			return mutateResultMsg{issueID: r.IssueID, action: "edit", err: err}
+		}
+		return mutateResultMsg{issueID: r.IssueID, action: action}
 	}
 }
 
