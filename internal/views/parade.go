@@ -84,6 +84,9 @@ type Parade struct {
 	// sets it from orchestratorAvailable(), so it follows Gas Town and Gas City
 	// alike; the view never inspects the driver itself.
 	OrchestratorAvailable bool
+	// CanUnsling is false on an orchestrator that cannot take an agent off its
+	// issue (Gas City), so the Rolling header does not offer `A` (mg-bfy.15).
+	CanUnsling bool
 
 	// DirectAgent and InTmux gate the hints for a machine with no orchestrator:
 	// `a` launches an agent itself when a runtime is installed, and `A` can only
@@ -617,7 +620,10 @@ func (p *Parade) sectionHints(sec paradeSection) []string {
 	case data.ParadeRolling:
 		switch {
 		case orch:
-			hints = append(hints, "n nudge", "A unsling")
+			hints = append(hints, "n nudge")
+			if p.CanUnsling {
+				hints = append(hints, "A unsling")
+			}
 		case p.InTmux:
 			hints = append(hints, "A stop")
 		}

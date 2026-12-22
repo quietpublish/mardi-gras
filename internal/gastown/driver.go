@@ -51,7 +51,25 @@ const (
 	// from ~/gt/.events.jsonl. Gas Town only — Gas City has no such file (its
 	// equivalent is the supervisor events API, not yet wired up).
 	FeatureActivityFeed
+	// FeatureUnsling is taking an agent off its issue (Driver.Unsling).
+	FeatureUnsling
+	// FeatureCascadeClose is closing an issue with everything under it
+	// (Driver.CascadeClose).
+	FeatureCascadeClose
+	// FeatureConvoyLand is landing a convoy (Driver.ConvoyLand).
+	FeatureConvoyLand
+	// FeatureConvoyWatch is subscribing to a convoy (Driver.ConvoyWatch and
+	// ConvoyUnwatch).
+	FeatureConvoyWatch
+	// FeatureMolecule is the molecule DAG, its progress and marking a step
+	// done (Driver.MoleculeDAG, MoleculeProgress, MoleculeStepDone).
+	FeatureMolecule
 )
+
+// Every operation a driver answers with ErrUnsupported has a Feature it
+// reports false for, so the UI can hide or refuse it up front instead of
+// showing the error (mg-bfy.15). TestDriverSupportsMatchesErrUnsupported
+// holds each driver to that.
 
 // BeadEventKind says what a BeadEvent reports.
 type BeadEventKind int

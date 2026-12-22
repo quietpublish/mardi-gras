@@ -51,7 +51,8 @@ type GasTownActionMsg struct {
 
 // GasTown renders the Gas Town control surface panel in place of the detail pane.
 type GasTown struct {
-	name        string // backend display name ("Gas Town" / "Gas City"); "" reads as Gas Town
+	name        string                     // backend display name ("Gas Town" / "Gas City"); "" reads as Gas Town
+	supports    func(gastown.Feature) bool // the driver's Supports; nil offers everything
 	width       int
 	height      int
 	scrollOff   int // vertical scroll offset (manual, not viewport)
@@ -174,6 +175,13 @@ func (g *GasTown) TickCount() int {
 // to clear (on success, or when a retry starts).
 // SetBackendName names the orchestrator in the panel's text (mg-enb).
 func (g *GasTown) SetBackendName(name string) { g.name = name }
+
+// SetSupports hands the panel the driver's Supports, so its key hints leave
+// out what this backend cannot do (mg-bfy.15).
+func (g *GasTown) SetSupports(supports func(gastown.Feature) bool) { g.supports = supports }
+
+// offers reports whether the backend can do f; with no driver wired, it can.
+func (g GasTown) offers(f gastown.Feature) bool { return g.supports == nil || g.supports(f) }
 
 // displayName is the backend name for the panel's text.
 func (g GasTown) displayName() string {
@@ -1548,9 +1556,21 @@ func (g *GasTown) renderHints() string {
 	var hint string
 	switch g.section {
 	case SectionAgents:
-		hint = "n nudge  w mail  h handoff  K decommission  j/k navigate  tab section"
+		hint = "n nudge  w mail  "
+		if g.offers(gastown.FeatureHandoff) {
+			hint += "h handoff  "
+		}
+		hint += "K decommission  j/k navigate  tab section"
 	case SectionConvoys:
-		hint = "enter expand  l land  x close  w watch  W unwatch  j/k navigate  tab section"
+		hint = "enter expand  "
+		if g.offers(gastown.FeatureConvoyLand) {
+			hint += "l land  "
+		}
+		hint += "x close  "
+		if g.offers(gastown.FeatureConvoyWatch) {
+			hint += "w watch  W unwatch  "
+		}
+		hint += "j/k navigate  tab section"
 	case SectionMail:
 		hint = "enter read  r reply  w compose  d archive  R mark-all-read  j/k navigate  tab section"
 	}
