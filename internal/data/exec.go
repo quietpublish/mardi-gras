@@ -149,6 +149,11 @@ type bdStderrError struct {
 		Field   string `json:"field,omitempty"`
 		Message string `json:"message,omitempty"`
 	} `json:"details,omitempty"`
+	// Data holds the error in bd's BD_JSON_ENVELOPE=1 layout, which nests it
+	// as {"schema_version": N, "data": {"error": ...}}. bd says --json moves to
+	// that layout in v2.0. Without this, an envelope error reached the toast as
+	// its first raw line, "{".
+	Data *bdStderrError `json:"data,omitempty"`
 }
 
 // parseBdStderr extracts a human-readable error message from bd's stderr output.
@@ -162,7 +167,11 @@ func parseBdStderr(stderr []byte) string {
 
 	// Try structured JSON parse first
 	var bdErr bdStderrError
-	if json.Unmarshal(stderr, &bdErr) == nil && bdErr.Error != "" {
+	parsed := json.Unmarshal(stderr, &bdErr) == nil
+	if parsed && bdErr.Error == "" && bdErr.Data != nil {
+		bdErr = *bdErr.Data
+	}
+	if parsed && bdErr.Error != "" {
 		var b strings.Builder
 		b.WriteString(bdErr.Error)
 		for _, d := range bdErr.Details {
@@ -328,6 +337,12 @@ func proxiedRemoteSchemaHint(msg string) string {
 // stderr when err came from wrapExitError (see hintText), not just the short
 // message a toast shows.
 //
+// When bd sent a typed refusal with options (bd 1.4+ under --json; see
+// bdRefusal), the hint is bd's own options and nothing below runs. The prose
+// below is for refusals bd still sends as text (SchemaBehindError, including
+// the proxied and gateway wordings), for schema_skew, which has no options,
+// and for older bd.
+//
 // A newer bd refusing an older database gets its own advice:
 // proxiedRemoteSchemaHint, gatewaySchemaHint or migrateConsentHint, in that
 // order, most specific first. They all run before the checks below, because
@@ -348,6 +363,10 @@ func proxiedRemoteSchemaHint(msg string) string {
 func SchemaSkewHint(err error) string {
 	if err == nil {
 		return ""
+	}
+	// bd's own options beat mg's rewording of them whenever bd sent them.
+	if r := refusalFrom(err); r != nil {
+		return renderRefusal(r)
 	}
 	text := hintText(err)
 	if hint := proxiedRemoteSchemaHint(text); hint != "" {

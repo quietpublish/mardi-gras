@@ -35,6 +35,7 @@ internal/
     mutate.go             Issue mutations via bd CLI (status, priority, create, claim, note, prune)
     metadata.go           Beads config parsing, metadata schema, ResolveBeadsDir
     exec.go               Timeout helpers for bd/git commands, bd doctor, SchemaSkewHint
+    refusal.go            bd's typed --json refusals (migrate_consent, remote_migrate_gate): show bd's own options
     validate.go           Input validation for user-supplied mutation arguments
     crossrig.go           Cross-rig dependency detection and rendering
     snapshot.go           IssueSnapshot: the redacted view of an issue sent to Jev, and its hash
