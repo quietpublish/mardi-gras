@@ -991,8 +991,10 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	top := m.topModal()
+
 	// Forward all messages to palette when active
-	if m.showPalette {
+	if top == modalPalette {
 		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
 			logRoute("palette ctrl+c -> quit")
 			return m, tea.Quit
@@ -1004,7 +1006,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Forward all messages to edit form when active
-	if m.editing {
+	if top == modalEdit {
 		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
 			logRoute("editForm ctrl+c -> quit")
 			return m, tea.Quit
@@ -1016,7 +1018,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Forward all messages to create form when active
-	if m.creating {
+	if top == modalCreate {
 		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
 			logRoute("createForm ctrl+c -> quit")
 			return m, tea.Quit
@@ -1035,7 +1037,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Forward all messages to the codex approval dialog when active
-	if m.approving {
+	if top == modalApproval {
 		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
 			logRoute("approvalDialog ctrl+c -> quit")
 			return m, tea.Quit
@@ -1047,7 +1049,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Forward all messages to recovery dialog when active
-	if m.recovering {
+	if top == modalRecovery {
 		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
 			logRoute("recoveryDialog ctrl+c -> quit")
 			return m, tea.Quit
@@ -1059,7 +1061,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	// Forward all messages to the duplicate dialog when active
-	if m.dupDialogOpen {
+	if top == modalDup {
 		if km, ok := msg.(tea.KeyPressMsg); ok && km.String() == "ctrl+c" {
 			logRoute("dupDialog ctrl+c -> quit")
 			return m, tea.Quit
@@ -1862,73 +1864,79 @@ func (m Model) handleFilteringKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// handleKey routes a key press: a focused panel claims its own keys first,
+// then the global bindings.
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if model, cmd, ok := m.routePanelKey(msg); ok {
+		return model, cmd
+	}
+	return m.handleGlobalKey(msg)
+}
+
+// routePanelKey gives the focused right-hand panel first claim on a key.
+// Palette actions skip it: a palette command means its global binding, and
+// replaying its key through a focused panel ran that panel's action instead
+// (Add dependency became a convoy land with Gas Town focused, mg-bfy.5).
+func (m Model) routePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 	str := msg.String()
-	ks := msg.Keystroke()
-	if str != ks {
-		dbg("  handleKey: String=%q Keystroke=%q (DIFFER)", str, ks)
-	}
-
-	// When Doctor panel is focused, route its keys before global handlers
-	if m.showDoctor && m.activPane == PaneDetail {
-		switch msg.String() {
-		case "j", "k", "up", "down", "g", "G":
-			logAction("doctor panel key: %s", msg.String())
+	if m.activPane == PaneDetail {
+		var keys []string
+		switch {
+		case m.showDoctor:
+			if str == "R" {
+				logAction("doctor panel refresh")
+				return m, fetchDoctorDiagnostics, true
+			}
+			keys = []string{"j", "k", "up", "down", "g", "G"}
+		case m.showChanges:
+			keys = []string{"j", "k", "up", "down", "g", "G"}
+		case m.showProblems:
+			keys = []string{"j", "k", "up", "down", "g", "G", "n", "h", "K", "R", "enter"}
+		case m.showGasTown:
+			keys = []string{"j", "k", "up", "down", "g", "G", "n", "h", "K", "tab", "enter", "l", "x", "r", "d", "w", "W", "R"}
+		}
+		if slices.Contains(keys, str) {
+			logAction("panel key: %s", str)
 			var cmd tea.Cmd
-			m.doctor, cmd = m.doctor.Update(msg)
-			return m, cmd
-		case "R":
-			// Refresh diagnostics
-			logAction("doctor panel refresh")
-			return m, fetchDoctorDiagnostics
+			switch {
+			case m.showDoctor:
+				m.doctor, cmd = m.doctor.Update(msg)
+			case m.showChanges:
+				m.changes, cmd = m.changes.Update(msg)
+			case m.showProblems:
+				m.problems, cmd = m.problems.Update(msg)
+			case m.showGasTown:
+				m.gasTown, cmd = m.gasTown.Update(msg)
+			}
+			return m, cmd, true
 		}
 	}
-
-	// When the Recent changes panel is focused, it scrolls
-	if m.showChanges && m.activPane == PaneDetail {
-		switch msg.String() {
-		case "j", "k", "up", "down", "g", "G":
-			var cmd tea.Cmd
-			m.changes, cmd = m.changes.Update(msg)
-			return m, cmd
-		}
-	}
-
-	// When Problems panel is focused, route its keys before global handlers
-	if m.showProblems && m.activPane == PaneDetail {
-		switch msg.String() {
-		case "j", "k", "up", "down", "g", "G", "n", "h", "K", "R", "enter":
-			logAction("problems panel key: %s", msg.String())
-			var cmd tea.Cmd
-			m.problems, cmd = m.problems.Update(msg)
-			return m, cmd
-		}
-	}
-
-	// When Gas Town panel is focused, route its keys before global handlers
-	if m.showGasTown && m.activPane == PaneDetail {
-		switch msg.String() {
-		case "j", "k", "up", "down", "g", "G", "n", "h", "K", "tab", "enter", "l", "x", "r", "d", "w", "W", "R":
-			logAction("gastown panel key: %s", msg.String())
-			var cmd tea.Cmd
-			m.gasTown, cmd = m.gasTown.Update(msg)
-			return m, cmd
-		}
-	}
-
 	// The codex transcript starts and stops sessions explicitly; M only
 	// shows it (mg-ney).
 	if m.showCodex {
 		switch str {
 		case "enter":
-			return m.startCodexSession()
+			model, cmd := m.startCodexSession()
+			return model, cmd, true
 		case "K":
-			return m.stopCodexSession()
+			model, cmd := m.stopCodexSession()
+			return model, cmd, true
 		case "n":
 			if m.canStartFreshCodex() {
-				return m.startFreshCodexSession()
+				model, cmd := m.startFreshCodexSession()
+				return model, cmd, true
 			}
 		}
+	}
+	return m, nil, false
+}
+
+// handleGlobalKey runs a key's global binding.
+func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	str := msg.String()
+	ks := msg.Keystroke()
+	if str != ks {
+		dbg("  handleKey: String=%q Keystroke=%q (DIFFER)", str, ks)
 	}
 
 	switch str {
@@ -2849,30 +2857,31 @@ func (m Model) executePaletteAction(action components.PaletteAction) (tea.Model,
 		m.filtering = true
 		m.filterInput.Focus()
 		return m, textinput.Blink
-	// Editing and overlay commands replay their key, so the palette and the
-	// keyboard cannot drift apart (mg-hl4).
+	// Editing and overlay commands replay their key's global binding, so the
+	// palette and the keyboard cannot drift apart (mg-hl4), and a focused
+	// panel cannot claim the key (mg-bfy.5).
 	case components.ActionEditIssue:
-		return m.handleKey(tea.KeyPressMsg{Code: 'e', Text: "e"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'e', Text: "e"})
 	case components.ActionComment:
-		return m.handleKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'r', Text: "r"})
 	case components.ActionAssignIssue:
-		return m.handleKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'y', Text: "y"})
 	case components.ActionAddLabel:
-		return m.handleKey(tea.KeyPressMsg{Code: 't', Text: "t"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 't', Text: "t"})
 	case components.ActionAddDependency:
-		return m.handleKey(tea.KeyPressMsg{Code: 'l', Text: "l"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'l', Text: "l"})
 	case components.ActionToggleDoctor:
-		return m.handleKey(tea.KeyPressMsg{Code: 'D', Text: "D"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'D', Text: "D"})
 	case components.ActionToggleChanges:
-		return m.handleKey(tea.KeyPressMsg{Code: 'E', Text: "E"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'E', Text: "E"})
 	case components.ActionLaunchAgent:
-		return m.handleKey(tea.KeyPressMsg{Code: 'a', Text: "a"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	case components.ActionKillAgent:
-		return m.handleKey(tea.KeyPressMsg{Code: 'A', Text: "A"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'A', Text: "A"})
 	case components.ActionSlingFormula:
-		return m.handleKey(tea.KeyPressMsg{Code: 's', Text: "s"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 's', Text: "s"})
 	case components.ActionNudgeAgent:
-		return m.handleKey(tea.KeyPressMsg{Code: 'n', Text: "n"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'n', Text: "n"})
 	case components.ActionAssign:
 		m.creating = true
 		m.createForm = components.NewCreateFormWithGT(ui.OverlayInnerWidth(m.formBoxWidth()), m.height)
@@ -2888,7 +2897,7 @@ func (m Model) executePaletteAction(action components.PaletteAction) (tea.Model,
 		}
 		return m, nil
 	case components.ActionCreateConvoy:
-		return m.handleKey(tea.KeyPressMsg{Code: 'C', Text: "C"})
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'C', Text: "C"})
 	case components.ActionCascadeClose:
 		return m.cascadeCloseIssue()
 	case components.ActionCycleLayout:
@@ -4003,17 +4012,19 @@ func (m Model) View() tea.View {
 		}
 	}
 
-	if m.showPalette {
+	// One modal at a time, the same one update gives the keys to.
+	top := m.topModal()
+	if top == modalPalette {
 		return altView(m.palette.View())
 	}
 
-	if m.showHelp {
+	if top == modalHelp {
 		m.help.SetSize(m.width, m.height)
 		helpModal := m.help.View()
 		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, helpModal))
 	}
 
-	if m.editing {
+	if top == modalEdit {
 		// Content-fit modal: a small form in a full-width box reads as
 		// dead space (audit #8).
 		formWidth := m.formBoxWidth()
@@ -4025,7 +4036,7 @@ func (m Model) View() tea.View {
 		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, formBox))
 	}
 
-	if m.creating {
+	if top == modalCreate {
 		formWidth := m.formBoxWidth()
 		formTitle := ui.HelpTitle.Width(ui.OverlayInnerWidth(formWidth)).Render("[ NEW ISSUE ]")
 		formBody := m.createForm.View()
@@ -4035,7 +4046,7 @@ func (m Model) View() tea.View {
 		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, formBox))
 	}
 
-	if m.approving {
+	if top == modalApproval {
 		adTitle := ui.HelpTitle.Render("[ CODEX APPROVAL ]")
 		adBody := m.approvalDialog.View()
 		adContent := lipgloss.JoinVertical(lipgloss.Left, adTitle, "", adBody)
@@ -4043,7 +4054,7 @@ func (m Model) View() tea.View {
 		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, adBox))
 	}
 
-	if m.dupDialogOpen {
+	if top == modalDup {
 		ddWidth := min(m.width-8, 72)
 		// OverlayBox's width includes its border and padding, so the content
 		// gets ddWidth-6. The hint is split by hand: as one line it overflows
@@ -4057,7 +4068,7 @@ func (m Model) View() tea.View {
 		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, ddBox))
 	}
 
-	if m.recovering {
+	if top == modalRecovery {
 		rdWidth := min(m.width-8, 64)
 		rdTitle := ui.HelpTitle.Width(ui.OverlayInnerWidth(rdWidth)).Render("[ RIG RECOVERY ]")
 		rdBody := m.recoveryDialog.View()

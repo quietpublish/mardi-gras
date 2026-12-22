@@ -25,6 +25,7 @@ internal/
     jev_formula.go        Formula choice: installed-list cache → debounced Jev pick per selected issue → detail + `s` picker
     jev_focus.go          Jev-ranked focus mode: the sweep's question set, verdict → data.FocusVerdict, parade ranks
     jev_approval.go       Codex approval advice: deny-list first, then one Jev request → verdict line in the modal
+    modal.go              topModal: the one modal drawn and given keys when several are open
 
   data/
     issue.go              Domain types: Issue, Status, Priority, Dependency, DepEval
