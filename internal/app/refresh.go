@@ -232,10 +232,10 @@ func (m Model) handleRefreshResult(msg refreshResultMsg) (tea.Model, tea.Cmd) {
 // job.
 func (m *Model) applyIssues(msg data.FileChangedMsg) (cmds []tea.Cmd, touched []string) {
 
-	// Warn if malformed lines were skipped
+	// Warn if malformed issues were skipped
 	if msg.Skipped > 0 {
 		toast, toastCmd := components.ShowToast(
-			fmt.Sprintf("Skipped %d malformed line(s)", msg.Skipped),
+			fmt.Sprintf("Skipped %d malformed issue(s)", msg.Skipped),
 			components.ToastWarn, toastDuration,
 		)
 		m.toast = toast

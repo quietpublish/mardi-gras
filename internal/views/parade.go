@@ -693,21 +693,15 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 	}
 
 	var symStr string
-	switch issue.Status {
-	case data.StatusClosed:
+	switch data.GroupFor(issue.Status, isBlocked) {
+	case data.ParadePastTheStand:
 		symStr = ui.StatusPassedStr
-	case data.StatusInProgress:
-		if isBlocked {
-			symStr = ui.StatusStalledStr
-		} else {
-			symStr = ui.StatusRollingStr
-		}
+	case data.ParadeStalled:
+		symStr = ui.StatusStalledStr
+	case data.ParadeRolling:
+		symStr = ui.StatusRollingStr
 	default:
-		if isBlocked {
-			symStr = ui.StatusStalledStr
-		} else {
-			symStr = ui.StatusLinedUpStr
-		}
+		symStr = ui.StatusLinedUpStr
 	}
 
 	var prioStr string
@@ -971,36 +965,15 @@ func (p *Parade) renderIssue(item ParadeItem, selected bool, distFromCursor int)
 	return leftBorder + " " + content + " " + rightBorder
 }
 
-func statusSymbol(issue *data.Issue, isBlocked bool) string {
-	switch issue.Status {
-	case data.StatusClosed:
-		return ui.SymPassed
-	case data.StatusInProgress:
-		if isBlocked {
-			return ui.SymStalled
+// sectionOf is the parade section an issue shows as. The detail panel's
+// symbol, color and label read it, so they always match the section the issue
+// is listed in (mg-bfy.14: a hooked issue in Rolling was labelled Lined Up).
+func sectionOf(issue *data.Issue, isBlocked bool) paradeSection {
+	g := data.GroupFor(issue.Status, isBlocked)
+	for _, sec := range sections() {
+		if sec.Status == g {
+			return sec
 		}
-		return ui.SymRolling
-	default:
-		if isBlocked {
-			return ui.SymStalled
-		}
-		return ui.SymLinedUp
 	}
-}
-
-func statusColor(issue *data.Issue, isBlocked bool) color.Color {
-	switch issue.Status {
-	case data.StatusClosed:
-		return ui.StatusPassed
-	case data.StatusInProgress:
-		if isBlocked {
-			return ui.StatusStalled
-		}
-		return ui.StatusRolling
-	default:
-		if isBlocked {
-			return ui.StatusStalled
-		}
-		return ui.StatusLinedUp
-	}
+	return sections()[1] // unreachable: every group has a section
 }

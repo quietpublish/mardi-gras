@@ -72,9 +72,9 @@ func TestStatusSymbol(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			isBlocked := tc.issue.EvaluateDependencies(emptyMap, bt).IsBlocked
-			got := statusSymbol(&tc.issue, isBlocked)
+			got := sectionOf(&tc.issue, isBlocked).Symbol
 			if got != tc.expect {
-				t.Fatalf("statusSymbol(%s) = %q, want %q", tc.issue.ID, got, tc.expect)
+				t.Fatalf("sectionOf(%s).Symbol = %q, want %q", tc.issue.ID, got, tc.expect)
 			}
 		})
 	}
@@ -119,9 +119,9 @@ func TestStatusColor(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			isBlocked := tc.issue.EvaluateDependencies(emptyMap, bt).IsBlocked
-			got := statusColor(&tc.issue, isBlocked)
+			got := sectionOf(&tc.issue, isBlocked).Color
 			if got != tc.expect {
-				t.Fatalf("statusColor(%s) = %v, want %v", tc.issue.ID, got, tc.expect)
+				t.Fatalf("sectionOf(%s).Color = %v, want %v", tc.issue.ID, got, tc.expect)
 			}
 		})
 	}

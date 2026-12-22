@@ -18,6 +18,8 @@ func TestParadeLabel(t *testing.T) {
 			Dependencies: []data.Dependency{{IssueID: "mg-002", DependsOnID: "mg-001", Type: "blocks"}}},
 		{ID: "mg-003", Title: "Rolling", Status: data.StatusInProgress, Priority: data.PriorityHigh, IssueType: data.TypeTask},
 		{ID: "mg-004", Title: "Closed", Status: data.StatusClosed, Priority: data.PriorityMedium, IssueType: data.TypeTask},
+		{ID: "mg-005", Title: "Hooked", Status: data.StatusHooked, Priority: data.PriorityMedium, IssueType: data.TypeTask},
+		{ID: "mg-006", Title: "Deferred", Status: data.StatusDeferred, Priority: data.PriorityMedium, IssueType: data.TypeTask},
 	}
 	issueMap := data.BuildIssueMap(issues)
 	bt := data.DefaultBlockingTypes
@@ -31,14 +33,17 @@ func TestParadeLabel(t *testing.T) {
 		{name: "open blocked", issue: issueMap["mg-002"], expect: "Stalled"},
 		{name: "in_progress", issue: issueMap["mg-003"], expect: "Rolling"},
 		{name: "closed", issue: issueMap["mg-004"], expect: "Past the Stand"},
+		// The label matches the section the parade lists the issue in (mg-bfy.14).
+		{name: "hooked", issue: issueMap["mg-005"], expect: "Rolling"},
+		{name: "deferred", issue: issueMap["mg-006"], expect: "Stalled"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			isBlocked := tc.issue.EvaluateDependencies(issueMap, bt).IsBlocked
-			got := paradeLabel(tc.issue, isBlocked)
+			got := sectionOf(tc.issue, isBlocked).Title
 			if got != tc.expect {
-				t.Fatalf("paradeLabel(%s) = %q, want %q", tc.issue.ID, got, tc.expect)
+				t.Fatalf("sectionOf(%s).Title = %q, want %q", tc.issue.ID, got, tc.expect)
 			}
 		})
 	}

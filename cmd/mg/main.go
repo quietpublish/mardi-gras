@@ -119,10 +119,10 @@ func main() {
 
 	// Load issues
 	var issues []data.Issue
-	var skipped int // malformed lines the JSONL load skipped
+	var skipped int // malformed issues the load skipped
 	switch source.Mode {
 	case SourceCLI:
-		issues, err = data.FetchIssuesCLI(source.ProjectDir)
+		issues, skipped, err = data.FetchIssuesCLI(source.ProjectDir)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Error loading issues via bd list: %v\n\n", err)
 			if hint := data.SchemaSkewHint(err); hint != "" {
@@ -131,6 +131,9 @@ func main() {
 				fmt.Fprintf(os.Stderr, "Ensure the Dolt server is running (dolt sql-server) and bd is working.\n")
 			}
 			os.Exit(1)
+		}
+		if skipped > 0 {
+			fmt.Fprintf(os.Stderr, "Warning: skipped %d malformed issue(s) from bd list\n", skipped)
 		}
 	default:
 		issues, skipped, err = data.LoadIssues(source.Path)

@@ -697,7 +697,7 @@ func TestStartupSkippedLinesToast(t *testing.T) {
 	// TUI covers at once (mg-bmb).
 	m := New([]data.Issue{testIssue("a", data.StatusOpen)}, data.Source{}, data.DefaultBlockingTypes).WithSkippedLines(2)
 	model, _ := m.Update(skippedLinesMsg{n: 2})
-	if msg := model.(Model).toast.Message; msg != "Skipped 2 malformed line(s)" {
+	if msg := model.(Model).toast.Message; msg != "Skipped 2 malformed issue(s)" {
 		t.Fatalf("toast = %q", msg)
 	}
 }

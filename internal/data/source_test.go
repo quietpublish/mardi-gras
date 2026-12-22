@@ -152,7 +152,7 @@ func TestParseIssuesCLIOutputRejectsWrongSinglePrefix(t *testing.T) {
 		{ID: "vv-12", Title: "wrong project", Status: StatusOpen, Priority: PriorityMedium, IssueType: TypeBug},
 	})
 
-	_, err := parseIssuesCLIOutput(out, "mg")
+	_, _, err := parseIssuesCLIOutput(out, "mg")
 	if err == nil {
 		t.Fatal("expected prefix validation error, got nil")
 	}
@@ -169,7 +169,7 @@ func TestParseIssuesCLIOutputAcceptsHyphenatedPrefix(t *testing.T) {
 		{ID: "mcc-tools-7pk", Title: "hyphenated prefix", Status: StatusOpen, Priority: PriorityMedium, IssueType: TypeTask},
 	})
 
-	issues, err := parseIssuesCLIOutput(out, "mcc-tools")
+	issues, _, err := parseIssuesCLIOutput(out, "mcc-tools")
 	if err != nil {
 		t.Fatalf("parseIssuesCLIOutput() error = %v", err)
 	}
@@ -184,7 +184,7 @@ func TestParseIssuesCLIOutputAllowsExpectedAndHQPrefixes(t *testing.T) {
 		{ID: "mg-2", Title: "local item", Status: StatusOpen, Priority: PriorityMedium, IssueType: TypeBug},
 	})
 
-	issues, err := parseIssuesCLIOutput(out, "mg")
+	issues, _, err := parseIssuesCLIOutput(out, "mg")
 	if err != nil {
 		t.Fatalf("parseIssuesCLIOutput() error = %v", err)
 	}
@@ -224,7 +224,7 @@ EOF
 		t.Fatal(err)
 	}
 
-	issues, err := FetchIssuesCLI(projectDir)
+	issues, _, err := FetchIssuesCLI(projectDir)
 	if err != nil {
 		t.Fatalf("FetchIssuesCLI() error = %v", err)
 	}
@@ -478,5 +478,23 @@ func TestBdHasRecomputeBlocked(t *testing.T) {
 		if got := BdHasRecomputeBlocked(v); got != want {
 			t.Errorf("BdHasRecomputeBlocked(%q) = %v, want %v", v, got, want)
 		}
+	}
+}
+
+// One malformed issue is skipped and counted; the rest still load
+// (mg-bfy.9). It used to fail the whole load into the JSONL fallback.
+func TestParseIssuesCLIOutputSkipsMalformedIssue(t *testing.T) {
+	out := []byte(`[
+		{"id":"mg-1","title":"good","status":"open","priority":2,"issue_type":"task","created_at":"2026-12-01T10:00:00Z"},
+		{"id":"mg-2","title":"bad time","status":"open","priority":2,"issue_type":"task","created_at":""},
+		{"id":"mg-3","title":"bad priority","status":"open","priority":"P1","issue_type":"task","created_at":"2026-12-01T10:00:00Z"},
+		{"id":"mg-4","title":"also good","status":"closed","priority":1,"issue_type":"bug","created_at":"2026-12-02T10:00:00Z"}
+	]`)
+	issues, skipped, err := parseIssuesCLIOutput(out, "mg")
+	if err != nil {
+		t.Fatalf("one bad issue failed the load: %v", err)
+	}
+	if skipped != 2 || len(issues) != 2 {
+		t.Fatalf("loaded %d, skipped %d; want 2 and 2", len(issues), skipped)
 	}
 }

@@ -13,7 +13,7 @@ import (
 type FileChangedMsg struct {
 	Issues  []Issue
 	LastMod time.Time
-	Skipped int // Count of malformed JSONL lines skipped during load
+	Skipped int // Count of malformed issues (JSONL lines or bd list entries) skipped during load
 }
 
 // FileUnchangedMsg signals a completed watch poll without changes.
@@ -82,7 +82,7 @@ const cliHealthCheckInterval = 15 * time.Second
 // while the app is operating in JSONL fallback mode.
 func CLIHealthCheck(projectDir string) tea.Cmd {
 	return tea.Tick(cliHealthCheckInterval, func(time.Time) tea.Msg {
-		issues, err := FetchIssuesCLI(projectDir)
+		issues, _, err := FetchIssuesCLI(projectDir)
 		if err != nil {
 			return CLIHealthCheckMsg{Err: err}
 		}

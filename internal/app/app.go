@@ -1376,7 +1376,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKeyPress(msg, !skipDeferredKeyBuffer)
 
 	case skippedLinesMsg:
-		toast, cmd := components.ShowToast(fmt.Sprintf("Skipped %d malformed line(s)", msg.n), components.ToastWarn, toastDuration)
+		toast, cmd := components.ShowToast(fmt.Sprintf("Skipped %d malformed issue(s)", msg.n), components.ToastWarn, toastDuration)
 		m.toast = toast
 		return m, cmd
 

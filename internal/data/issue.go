@@ -15,6 +15,12 @@ const (
 	StatusOpen       Status = "open"
 	StatusInProgress Status = "in_progress"
 	StatusClosed     Status = "closed"
+	// bd's other built-in statuses (bd 1.4: internal/types AllStatuses).
+	// bd also accepts custom statuses, so this list is not exhaustive.
+	StatusBlocked  Status = "blocked"  // blocked by hand, on something bd may not track
+	StatusDeferred Status = "deferred" // deliberately put on ice
+	StatusPinned   Status = "pinned"   // persistent; stays open indefinitely
+	StatusHooked   Status = "hooked"   // work actively claimed by a worker
 )
 
 // IssueType represents the category of a Beads issue.
@@ -251,24 +257,34 @@ func (i *Issue) AgeLabel() string {
 }
 
 // ParadeGroup determines which parade section this issue belongs to.
-// Stalled wins over Rolling: an in_progress issue with unresolved blockers is Stalled.
 func (i *Issue) ParadeGroup(issueMap map[string]*Issue, blockingTypes map[string]bool) ParadeStatus {
-	switch i.Status {
+	if i.Status == StatusClosed {
+		return ParadePastTheStand // no need to evaluate dependencies
+	}
+	return GroupFor(i.Status, i.EvaluateDependencies(issueMap, blockingTypes).IsBlocked)
+}
+
+// GroupFor is the parade section for a status, given whether a dependency
+// blocks the issue. It is the one mapping: the section, the row's symbol and
+// the detail panel's label all come from it. Stalled wins over Rolling: an
+// in_progress issue with unresolved blockers is Stalled. Statuses mg does not
+// know (bd allows custom ones) are judged like open. They used to land in
+// Lined Up unchecked, with hooked and blocked among them (mg-bfy.14).
+func GroupFor(s Status, depBlocked bool) ParadeStatus {
+	switch s {
 	case StatusClosed:
 		return ParadePastTheStand
-	case StatusInProgress:
-		if i.EvaluateDependencies(issueMap, blockingTypes).IsBlocked {
-			return ParadeStalled
-		}
-		return ParadeRolling
-	case StatusOpen:
-		if i.EvaluateDependencies(issueMap, blockingTypes).IsBlocked {
-			return ParadeStalled
-		}
-		return ParadeLinedUp
-	default:
-		return ParadeLinedUp
+	case StatusBlocked, StatusDeferred:
+		return ParadeStalled // set aside by hand: neither is ready to pick up
 	}
+	if depBlocked {
+		return ParadeStalled
+	}
+	switch s {
+	case StatusInProgress, StatusHooked:
+		return ParadeRolling
+	}
+	return ParadeLinedUp // open, pinned, and statuses mg does not know
 }
 
 // PriorityLabel returns "P0" through "P4".

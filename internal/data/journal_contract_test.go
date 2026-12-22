@@ -171,7 +171,7 @@ func TestBdContractJournal(t *testing.T) {
 	}
 
 	// bd list must still parse, and wisps stay out of it.
-	issues, err := FetchIssuesCLI(".")
+	issues, _, err := FetchIssuesCLI(".")
 	if err != nil {
 		t.Fatalf("FetchIssuesCLI: %v", err)
 	}
