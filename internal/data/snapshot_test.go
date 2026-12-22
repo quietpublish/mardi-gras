@@ -192,10 +192,38 @@ func TestScrubSecrets(t *testing.T) {
 		"path /a/very/long/path/without/any/digits/in/it/at/all/ok": "path /a/very/long/path/without/any/digits/in/it/at/all/ok",
 		"blob dGhpcyBpcyBhIGxvbmcgYmFzZTY0IHRva2VuIDEyMzQ1Njc4OTA=": "blob [redacted]",
 		"a token budget of 400 is fine":                             "a token budget of 400 is fine",
+		"mysql --password hunter2 --verbose":                        "mysql --password [redacted] --verbose",
+		"deploy --api-token tok9q8w7e6r5 now":                       "deploy --api-token [redacted] now",
+		"curl -u admin:hunter2 https://example.com":                 "curl -u [redacted] https://example.com",
+		"git clone https://bot:s3cr3t@github.com/a/b.git":           "git clone https://[redacted]@github.com/a/b.git",
+		"see https://github.com/a/b and --verbose":                  "see https://github.com/a/b and --verbose",
+		"fix the user: login flow":                                  "fix the user: login flow",
 	}
 	for in, want := range cases {
 		if got := ScrubSecrets(in); got != want {
 			t.Errorf("ScrubSecrets(%q)\n got %q\nwant %q", in, got, want)
 		}
+	}
+}
+
+func TestScrubJudgeState(t *testing.T) {
+	state := map[string]any{ //nolint:gosec // G101: fake secrets the scrubber must redact
+		"text":  "deploy --api-token tok9q8w7e6r5",
+		"files": []string{"config/ghp_abcdefghijklmnopqrstuvwxyz0123.json", "main.go"},
+		"issue": map[string]any{"title": "rotate sk-live0123456789abcdef"},
+		"count": 3,
+	}
+	ScrubJudgeState(state)
+	if got := state["text"]; got != "deploy --api-token [redacted]" {
+		t.Errorf("text = %q", got)
+	}
+	if got := state["files"].([]string); got[0] != "config/[redacted].json" || got[1] != "main.go" {
+		t.Errorf("files = %q", got)
+	}
+	if got := state["issue"].(map[string]any)["title"]; got != "rotate [redacted]" {
+		t.Errorf("nested title = %q", got)
+	}
+	if state["count"] != 3 {
+		t.Errorf("count = %v, non-text values pass through", state["count"])
 	}
 }

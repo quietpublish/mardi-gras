@@ -188,9 +188,28 @@ var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`\b[A-Fa-f0-9]{32,}\b`),
 }
 
+// secretNames are the names whose values are secrets, shared by the
+// "name=value" and "--name value" patterns below. secretNameHints are
+// lowercase substrings that every one of them contains; a string with none
+// of them skips both patterns.
+const secretNames = `api[_-]?key|secret|token|passw(?:or)?d|authorization` //nolint:gosec // G101: a pattern of secret names, not a credential
+
+var secretNameHints = []string{"apikey", "api_key", "api-key", "secret", "token", "passw", "auth"}
+
 // secretAssignment catches "api_key=..." / "password: ..." style pairs,
 // keeping the name and dropping the value.
-var secretAssignment = regexp.MustCompile(`(?i)\b(api[_-]?key|secret|token|passw(?:or)?d|authorization)(\s*[:=]\s*)["']?\S+`)
+var secretAssignment = regexp.MustCompile(`(?i)\b(` + secretNames + `)(\s*[:=]\s*)["']?\S+`)
+
+// Command-line shapes, which reach the judge through Codex approval
+// requests: a secret-named flag and the value after it ("--password
+// hunter2", "--auth x"), curl's -u/--user user:pass, and credentials in a
+// URL ("https://user:pass@host"). Each keeps the flag or scheme and drops
+// the value.
+var (
+	secretFlag = regexp.MustCompile(`(?i)((?:^|\s)--?[A-Za-z0-9_-]*(?:` + secretNames + `|auth)[A-Za-z0-9_-]*\s+)["']?[^\s"']+["']?`)
+	userPass   = regexp.MustCompile(`((?:^|\s)(?:-u|--user)\s+)\S+:\S+`)
+	urlCreds   = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@`)
+)
 
 // longOpaque is a run long enough to be a credential; it is redacted only
 // when it mixes letters and digits, so long words and paths survive.
@@ -208,13 +227,54 @@ func ScrubSecrets(s string) string {
 	for _, re := range secretPatterns {
 		s = re.ReplaceAllString(s, "[redacted]")
 	}
-	s = secretAssignment.ReplaceAllString(s, "$1$2[redacted]")
+	// Each pattern below runs only when the string could match it: a
+	// substring check is far cheaper than the regex, and a Jev sweep scrubs
+	// every open issue's title and description.
+	if lower := strings.ToLower(s); containsAny(lower, secretNameHints) {
+		s = secretFlag.ReplaceAllString(s, "$1[redacted]")
+		s = secretAssignment.ReplaceAllString(s, "$1$2[redacted]")
+	}
+	if strings.Contains(s, "-u") {
+		s = userPass.ReplaceAllString(s, "$1[redacted]")
+	}
+	if strings.Contains(s, "://") && strings.Contains(s, "@") {
+		s = urlCreds.ReplaceAllString(s, "$1[redacted]@")
+	}
 	return longOpaque.ReplaceAllStringFunc(s, func(m string) string {
 		if looksOpaque(m) {
 			return "[redacted]"
 		}
 		return m
 	})
+}
+
+func containsAny(s string, subs []string) bool {
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+// ScrubJudgeState scrubs, in place, every string in a judge state built as
+// a map: its strings, string slices and nested maps. SnapshotForJudge
+// scrubs field by field; a map-shaped state goes through this before it is
+// sent, so a field added later is scrubbed by default. Other values
+// (numbers, bools) carry no text and are left alone.
+func ScrubJudgeState(state map[string]any) {
+	for k, v := range state {
+		switch v := v.(type) {
+		case string:
+			state[k] = ScrubSecrets(v)
+		case []string:
+			for i, s := range v {
+				v[i] = ScrubSecrets(s)
+			}
+		case map[string]any:
+			ScrubJudgeState(v)
+		}
+	}
 }
 
 func looksOpaque(s string) bool {

@@ -273,4 +273,48 @@ func TestRelToProjectAndShellPayload(t *testing.T) {
 	if got := shellPayload([]string{"go", "test"}); got != "go test" {
 		t.Fatalf("plain = %q", got)
 	}
+	if got := shellPayload([]string{"/opt/tools/bin/go", "test"}); got != "go test" {
+		t.Fatalf("absolute program = %q, want the directory dropped", got)
+	}
+}
+
+// The approval state goes to a third party, so no secret in the command,
+// the agent's reason, the issue title or a path may reach it, in any field
+// (mg-bfy.1).
+func TestApprovalQuestionsNeverSendSecrets(t *testing.T) {
+	secrets := []string{ //nolint:gosec // G101: fake secrets the state must not carry
+		"sk-live0123456789abcdef", "hunter2pass", "s3cr3tpw", "ghp_abcdefghijklmnopqrstuvwxyz0123", "tok9q8w7e6r5",
+	}
+	cases := []codexapp.Approval{
+		{Kind: "exec", Command: []string{"curl", "-H", "Authorization: Bearer sk-live0123456789abcdef", "https://api.example.com"}},
+		{Kind: "exec", Command: []string{"bash", "-lc", "curl -u admin:hunter2pass https://example.com/x"}},
+		{Kind: "exec", Command: []string{"git", "clone", "https://bot:s3cr3tpw@github.com/acme/repo.git"}},
+		{Kind: "exec", Command: []string{"gh", "auth", "login", "--with-token", "ghp_abcdefghijklmnopqrstuvwxyz0123"}},
+		{Kind: "exec", Command: []string{"deploy", "--api-token", "tok9q8w7e6r5"}},
+		{Kind: "exec", Command: []string{"mysql", "--password", "hunter2pass", "-e", "select 1"}, Reason: "needs password: hunter2pass"},
+		{Kind: "patch", Changes: map[string]json.RawMessage{"/work/mg/config/ghp_abcdefghijklmnopqrstuvwxyz0123.json": json.RawMessage(`{}`)}},
+	}
+	for _, a := range cases {
+		state, _ := approvalQuestions(a, "/work/mg", "rotate sk-live0123456789abcdef")
+		b := string(mustJSON(t, state))
+		for _, s := range secrets {
+			if strings.Contains(b, s) {
+				t.Errorf("%s %v: state carries %q:\n%s", a.Kind, a.Command, s, b)
+			}
+		}
+	}
+}
+
+// Scrubbing must not cost the judge the command itself.
+func TestApprovalQuestionsKeepCommandShape(t *testing.T) {
+	state, _ := approvalQuestions(codexapp.Approval{Kind: "exec", Command: []string{"/usr/bin/bash", "-lc", "go test ./internal/app/..."}}, "/work/mg", "")
+	if got := state["shell_payload"]; got != "go test ./internal/app/..." {
+		t.Errorf("shell_payload = %q", got)
+	}
+	if got := state["program"]; got != "bash" {
+		t.Errorf("program = %q, want the base name only", got)
+	}
+	if _, ok := state["command"]; ok {
+		t.Error("the raw argv must not be sent")
+	}
 }
