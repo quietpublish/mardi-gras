@@ -398,3 +398,39 @@ func TestResolvedApprovalClosesModalAndQueue(t *testing.T) {
 		t.Fatal("the open modal should close when its request is resolved")
 	}
 }
+
+// endedTurn is a session whose turn has ended with events still buffered:
+// Events holds the backlog and is closed, and Done already has the result.
+type endedTurn struct {
+	events chan codexapp.CodexEvent
+	done   chan codexapp.SessionResult
+}
+
+func (e endedTurn) Events() <-chan codexapp.CodexEvent  { return e.events }
+func (e endedTurn) Done() <-chan codexapp.SessionResult { return e.done }
+
+// Every buffered event must be delivered before the turn's result, however
+// the select would otherwise choose (mg-bfy.3).
+func TestCodexNextEventCmdDrainsEventsBeforeDone(t *testing.T) {
+	const buffered = 3
+	for trial := range 200 {
+		turn := endedTurn{events: make(chan codexapp.CodexEvent, buffered), done: make(chan codexapp.SessionResult, 1)}
+		for range buffered {
+			turn.events <- codexapp.CodexEvent{Msg: json.RawMessage(`{"type":"exec_command_end"}`)}
+		}
+		close(turn.events)
+		turn.done <- codexapp.SessionResult{ThreadID: "T"}
+
+		delivered := 0
+		for {
+			msg := codexNextEventCmd("mg-1", turn, nil)()
+			if _, ok := msg.(codexDoneMsg); ok {
+				break
+			}
+			delivered++
+		}
+		if delivered != buffered {
+			t.Fatalf("trial %d: %d of %d buffered events delivered before Done", trial, delivered, buffered)
+		}
+	}
+}

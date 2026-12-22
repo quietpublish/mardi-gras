@@ -102,35 +102,40 @@ type codexReplyErrorMsg struct {
 	err     error
 }
 
+// codexEventSource is what the event pump reads from a session.
+// *codexapp.Session satisfies it.
+type codexEventSource interface {
+	Events() <-chan codexapp.CodexEvent
+	Done() <-chan codexapp.SessionResult
+}
+
 // codexNextEventCmd returns a tea.Cmd that reads the next event or terminal
 // result from the session.
 //
-// Why the closed-Events branch falls through to Done: at session termination
-// both channels become ready (awaitResponse pushes the result then signalStop
-// closes events). Go picks pseudo-randomly; if the closed-events branch wins,
-// we must still surface the terminal result instead of returning a sentinel
-// the handler would have to interpret.
-func codexNextEventCmd(issueID string, sess *codexapp.Session, serverReqCh <-chan codexapp.ServerRequest) tea.Cmd {
+// Done is read only after Events has closed. A turn's end closes Events and
+// then sends on Done, so both can be ready while events are still buffered;
+// a select that also listened on Done could take it first and drop the
+// turn's last events, such as a command's end or task_complete, leaving the
+// transcript showing a command still running (mg-bfy.3). Events stays
+// readable until drained, and only the turn's end closes it, so waiting on
+// it first loses nothing.
+func codexNextEventCmd(issueID string, sess codexEventSource, serverReqCh <-chan codexapp.ServerRequest) tea.Cmd {
 	return func() tea.Msg {
 		select {
 		case ev, ok := <-sess.Events():
 			if !ok {
-				res := <-sess.Done()
-				return codexDoneMsg{issueID: issueID, result: res}
+				return codexDoneMsg{issueID: issueID, result: <-sess.Done()}
 			}
 			return codexEventMsg{issueID: issueID, ev: ev}
 		case req, ok := <-serverReqCh:
 			if !ok {
 				// Client shut down — serverReqCh closes with the transport, at
 				// which point the session is terminating and Done() has a result.
-				res := <-sess.Done()
-				return codexDoneMsg{issueID: issueID, result: res}
+				return codexDoneMsg{issueID: issueID, result: <-sess.Done()}
 			}
 			// The client parsed the approval and answers every other kind
 			// of server request itself.
 			return codexApprovalRequestMsg{issueID: issueID, req: req, approval: req.Approval, ok: req.Approval.Kind != ""}
-		case res := <-sess.Done():
-			return codexDoneMsg{issueID: issueID, result: res}
 		}
 	}
 }

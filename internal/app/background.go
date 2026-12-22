@@ -3,6 +3,7 @@ package app
 import (
 	"time"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/matt-wright86/mardi-gras/internal/components"
@@ -77,6 +78,11 @@ func (m Model) updateBackground(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		model, cmd = m.handleFormulaVerdict(msg)
 	case jevApprovalMsg:
 		model, cmd = m.handleJevApproval(msg)
+	case tea.WindowSizeMsg, confettiTickMsg, spinner.TickMsg,
+		codexLaunchedMsg, codexResumeFailedMsg, codexLaunchErrorMsg,
+		codexEventMsg, codexDoneMsg, codexReplyDispatchedMsg, codexReplyErrorMsg,
+		codexApprovalRequestMsg, codexApprovalResolvedMsg:
+		model, cmd = m.updateLoop(msg)
 	default:
 		return m, nil, false
 	}
