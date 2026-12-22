@@ -153,6 +153,10 @@ func agentCommand(rt Runtime) (string, error) {
 	return filepath.Abs(p)
 }
 
+// codexPolicyFlags pin every terminal Codex launch, fresh or resumed, to the
+// workspace-write sandbox with on-request approvals, whatever config.toml says.
+var codexPolicyFlags = []string{"--sandbox", "workspace-write", "-a", "on-request"}
+
 // agentArgv returns the full argv that launches rt as bin with prompt in
 // projectDir. inTmux adds the flags that only make sense inside a tmux pane.
 // Command and LaunchInTmux both build their argv here, so the two launch paths
@@ -167,11 +171,8 @@ func agentArgv(rt Runtime, bin, prompt, projectDir string, inTmux bool) []string
 			// --no-alt-screen preserves tmux scrollback inside the split pane.
 			argv = append(argv, "--no-alt-screen")
 		}
-		return append(argv,
-			"--sandbox", "workspace-write",
-			"-a", "on-request",
-			"-C", projectDir,
-			prompt)
+		argv = append(argv, codexPolicyFlags...)
+		return append(argv, "-C", projectDir, prompt)
 	default: // Claude Code
 		argv := []string{bin}
 		if inTmux {

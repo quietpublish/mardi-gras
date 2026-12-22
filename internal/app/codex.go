@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"sync"
 	"time"
 
 	"charm.land/bubbles/v2/textinput"
@@ -562,13 +563,26 @@ func finalizeCodexSession(sess *codexSession, res codexapp.SessionResult) {
 }
 
 // closeAllCodexSessions terminates every active codex app-server subprocess. Called
-// on app quit so we don't leak background processes.
+// on app quit so we don't leak background processes. Each close can wait
+// seconds for codex to exit, so they run side by side.
 func closeAllCodexSessions(sessions map[string]*codexSession) {
+	var wg sync.WaitGroup
 	for _, sess := range sessions {
 		if sess == nil || sess.handle == nil {
 			continue
 		}
-		_ = sess.handle.Close()
+		wg.Go(func() { _ = sess.handle.Close() })
+	}
+	wg.Wait()
+}
+
+// closeCodexHandleCmd closes a Codex session off the UI loop. Close waits up
+// to 3s for the subprocess to exit, which froze the TUI when it ran inside
+// Update (mg-bfy.12).
+func closeCodexHandleCmd(h *agent.CodexAppHandle) tea.Cmd {
+	return func() tea.Msg {
+		_ = h.Close()
+		return nil
 	}
 }
 
@@ -659,8 +673,9 @@ func (m Model) beginCodexSession(fresh bool) (tea.Model, tea.Cmd) {
 		m.toast = toast
 		return m, cmd
 	}
+	var closeOld tea.Cmd
 	if old != nil && old.handle != nil {
-		_ = old.handle.Close()
+		closeOld = closeCodexHandleCmd(old.handle)
 	}
 
 	if old == nil && !fresh {
@@ -676,7 +691,7 @@ func (m Model) beginCodexSession(fresh bool) (tea.Model, tea.Cmd) {
 			}
 			m.codexSessions[issue.ID] = placeholder
 			m.codexTranscript.SetState(placeholder.state)
-			return m, codexResumeCmd(issue.ID, rec.ThreadID, m.projectDir, "", "on-request")
+			return m, tea.Batch(closeOld, codexResumeCmd(issue.ID, rec.ThreadID, m.projectDir, "", "on-request"))
 		}
 	}
 
@@ -695,7 +710,7 @@ func (m Model) beginCodexSession(fresh bool) (tea.Model, tea.Cmd) {
 	// Human-present launches use on-request so codex surfaces exec and
 	// apply-patch approvals through mg's modal instead of auto-approving.
 	// Polecat/gt-sling and tmux launches keep "never" (no human at the terminal).
-	return m, codexLaunchCmd(issue.ID, prompt, m.projectDir, "", "on-request")
+	return m, tea.Batch(closeOld, codexLaunchCmd(issue.ID, prompt, m.projectDir, "", "on-request"))
 }
 
 // stopCodexSession is K in the transcript: it shuts down the selected
@@ -722,7 +737,7 @@ func (m Model) stopCodexSession() (tea.Model, tea.Cmd) {
 	if sess.handle == nil || sess.closed {
 		return m, nil
 	}
-	_ = sess.handle.Close()
+	closeCmd := closeCodexHandleCmd(sess.handle)
 	sess.closed = true
 	m.forgetCodexSession(issue.ID)
 	now := time.Now()
@@ -735,5 +750,5 @@ func (m Model) stopCodexSession() (tea.Model, tea.Cmd) {
 	}
 	toast, cmd := components.ShowToast(fmt.Sprintf("Codex session for %s stopped", issue.ID), components.ToastInfo, toastDuration)
 	m.toast = toast
-	return m, cmd
+	return m, tea.Batch(closeCmd, cmd)
 }

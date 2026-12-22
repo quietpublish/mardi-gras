@@ -306,7 +306,7 @@ func TestLaunchCodexResumeInTmuxRunsTheWrapperForCodex(t *testing.T) {
 		t.Fatalf("LaunchCodexResumeInTmux: %v", err)
 	}
 	split := splitWindowCall(t, log)
-	if want := "-- " + shim + " resume --last --no-alt-screen -C /tmp/project"; !strings.HasSuffix(split, want) {
+	if want := "-- " + shim + " resume --last --no-alt-screen --sandbox workspace-write -a on-request -C /tmp/project"; !strings.HasSuffix(split, want) {
 		t.Errorf("resume should run through the wrapper\n  got:  %s\n  want: ...%s", split, want)
 	}
 }

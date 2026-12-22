@@ -19,8 +19,13 @@ type SubprocessTransport struct {
 	stdout io.ReadCloser
 	stderr io.ReadCloser
 
-	stderrBuf chan string
-	stderrWG  sync.WaitGroup
+	// stderrTail holds the last stderrKeep lines. A mutex-guarded slice,
+	// not a channel: the channel's drop-oldest receive raced StderrLines,
+	// which drained it, and could block the reader forever, hanging Close
+	// on stderrWG (mg-bfy.12).
+	stderrMu   sync.Mutex
+	stderrTail []string
+	stderrWG   sync.WaitGroup
 
 	closeOnce sync.Once
 	closed    bool
@@ -100,11 +105,10 @@ func SpawnSubprocess(opts ...SubprocessOption) (*SubprocessTransport, error) {
 	}
 
 	t := &SubprocessTransport{
-		cmd:       cmd,
-		stdin:     stdin,
-		stdout:    stdout,
-		stderr:    stderr,
-		stderrBuf: make(chan string, 64),
+		cmd:    cmd,
+		stdin:  stdin,
+		stdout: stdout,
+		stderr: stderr,
 	}
 	t.stderrWG.Add(1)
 	go t.drainStderr()
@@ -146,7 +150,6 @@ func (s *SubprocessTransport) Close() error {
 		_ = s.stdout.Close()
 		_ = s.stderr.Close()
 		s.stderrWG.Wait()
-		close(s.stderrBuf)
 
 		// Treat expected shutdown errors as success.
 		if err != nil {
@@ -159,23 +162,27 @@ func (s *SubprocessTransport) Close() error {
 	return err
 }
 
-// StderrLines returns up to limit recent stderr lines. Useful for crash
-// diagnostics.
+// stderrKeep is how many stderr lines the transport keeps for diagnostics.
+const stderrKeep = 64
+
+// StderrLines returns the last limit stderr lines, oldest first. Reading
+// does not consume them, so later diagnostics still see them.
 func (s *SubprocessTransport) StderrLines(limit int) []string {
-	var lines []string
-	for {
-		select {
-		case line, ok := <-s.stderrBuf:
-			if !ok {
-				return lines
-			}
-			lines = append(lines, line)
-			if len(lines) >= limit {
-				return lines
-			}
-		default:
-			return lines
-		}
+	s.stderrMu.Lock()
+	defer s.stderrMu.Unlock()
+	if limit <= 0 {
+		return nil
+	}
+	from := max(len(s.stderrTail)-limit, 0)
+	return append([]string(nil), s.stderrTail[from:]...)
+}
+
+func (s *SubprocessTransport) addStderrLine(line string) {
+	s.stderrMu.Lock()
+	defer s.stderrMu.Unlock()
+	s.stderrTail = append(s.stderrTail, line)
+	if over := len(s.stderrTail) - stderrKeep; over > 0 {
+		s.stderrTail = append(s.stderrTail[:0], s.stderrTail[over:]...)
 	}
 }
 
@@ -187,25 +194,14 @@ func (s *SubprocessTransport) drainStderr() {
 		n, err := s.stderr.Read(buf)
 		if n > 0 {
 			carry = append(carry, buf[:n]...)
-			data := carry
-			carry = nil
 			start := 0
-			for i, b := range data {
+			for i, b := range carry {
 				if b == '\n' {
-					line := string(data[start:i])
-					select {
-					case s.stderrBuf <- line:
-					default:
-						// Drop oldest by draining one slot.
-						<-s.stderrBuf
-						s.stderrBuf <- line
-					}
+					s.addStderrLine(string(carry[start:i]))
 					start = i + 1
 				}
 			}
-			if start < len(data) {
-				carry = append(carry, data[start:]...)
-			}
+			carry = append(carry[:0], carry[start:]...)
 		}
 		if err != nil {
 			return

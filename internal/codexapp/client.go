@@ -354,13 +354,20 @@ func (c *Client) handleNotification(method string, params json.RawMessage) {
 	_ = json.Unmarshal(params, &head)
 
 	// Cache file changes even before a turn is registered: the approval
-	// that needs them can follow at once.
+	// that needs them can follow at once. Codex asks for approval between an
+	// item's start and its completion, so the entry is dropped when the item
+	// completes; the cache used to grow for the life of the session
+	// (mg-bfy.12).
 	if method == "item/started" || method == "item/completed" {
 		var p struct {
 			Item threadItem `json:"item"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.Item.Type == "fileChange" {
-			c.fileChanges.Store(p.Item.ID, p.Item.paths())
+			if method == "item/started" {
+				c.fileChanges.Store(p.Item.ID, p.Item.paths())
+			} else {
+				c.fileChanges.Delete(p.Item.ID)
+			}
 		}
 	}
 
