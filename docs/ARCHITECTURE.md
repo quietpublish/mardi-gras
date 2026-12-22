@@ -13,6 +13,8 @@ cmd/mg/
 internal/
   app/
     app.go                Root BubbleTea model (lifecycle, routing, layout)
+    background.go         Results of background work, handled before any modal can swallow them
+    loop.go               Codex results/events, resizes and animation ticks: also routed past modals
     codex.go              Codex app-server session lifecycle, transcript + approval routing
     confetti.go           Confetti celebration animation on issue close
     deferred_keys.go      Short-delay key staging so the OSC guard can spot fragments
