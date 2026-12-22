@@ -478,28 +478,37 @@ func RoleBadge(role string) string {
 
 // StateBadge returns a styled badge for an agent state.
 func StateBadge(state string) string {
-	sym := SymIdle
-	switch state {
-	case "working":
-		sym = SymWorking
-	case "spawning":
-		sym = SymSpawning
-	case "backoff", "degraded":
-		sym = SymBackoff
-	case "stuck":
-		sym = SymStuck
-	case "awaiting-gate":
-		sym = SymGate
-	case "fix_needed":
-		sym = SymFixNeeded
-	case "patrolling":
-		sym = SymPatrolling
-	case "paused", "muted":
-		sym = SymPaused
-	}
 	return lipgloss.NewStyle().
 		Foreground(AgentStateColor(state)).
-		Render(sym + " " + state)
+		Render(AgentStateSymbol(state) + " " + state)
+}
+
+// AgentStateSymbol is the symbol for an agent state, shared by the Gas Town
+// panel and the Detail panel's badge. Each kept its own switch, and the badge's
+// lacked propelled, so a propelled agent showed a bolt in one and idle in the
+// other (mg-bfy.17). AgentStateColor is its color counterpart.
+func AgentStateSymbol(state string) string {
+	switch state {
+	case "working":
+		return SymWorking
+	case "spawning":
+		return SymSpawning
+	case "backoff", "degraded":
+		return SymBackoff
+	case "stuck":
+		return SymStuck
+	case "awaiting-gate":
+		return SymGate
+	case "fix_needed":
+		return SymFixNeeded
+	case "propelled":
+		return SymPropelled
+	case "patrolling":
+		return SymPatrolling
+	case "paused", "muted":
+		return SymPaused
+	}
+	return SymIdle
 }
 
 // SectionDivider renders a btop-style section divider: ── ⚜ TITLE ──────────

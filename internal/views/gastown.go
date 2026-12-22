@@ -800,27 +800,7 @@ func (g *GasTown) renderAgentRoster(width int) string {
 		isSelected := g.section == SectionAgents && i == g.agentCursor
 
 		// State symbol + color (with breathing dot for working agents)
-		stateSym := ui.SymIdle
-		switch a.State {
-		case "working":
-			stateSym = ui.SymWorking
-		case "spawning":
-			stateSym = ui.SymSpawning
-		case "backoff", "degraded":
-			stateSym = ui.SymBackoff
-		case "stuck":
-			stateSym = ui.SymStuck
-		case "awaiting-gate":
-			stateSym = ui.SymGate
-		case "fix_needed":
-			stateSym = ui.SymFixNeeded
-		case "propelled":
-			stateSym = ui.SymPropelled
-		case "patrolling":
-			stateSym = ui.SymPatrolling
-		case "paused", "muted":
-			stateSym = ui.SymPaused
-		}
+		stateSym := ui.AgentStateSymbol(a.State)
 
 		stateColor := ui.AgentStateColor(a.State)
 		// Breathing effect: working agents alternate bright/dim on tick
