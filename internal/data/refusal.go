@@ -19,6 +19,11 @@ import (
 // could fork a shared remote; bd raises it only on writes). bd's other schema
 // refusals, schema_skew and SchemaBehindError, carry no options, so they keep
 // mg's prose hints in SchemaSkewHint.
+//
+// No refusal comes at all from a store where bd runs its own local Dolt
+// server: bd 1.4.2 migrates those on the first read without asking, so mg's
+// startup bd list can migrate one with nothing to show (README, "Upgrading
+// bd?").
 type bdRefusal struct {
 	Kind    string
 	Options []bdRefusalOption
