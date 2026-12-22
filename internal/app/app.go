@@ -239,6 +239,7 @@ type Model struct {
 
 	// Single-flight gate for gt status polls
 	gtPollInFlight bool
+	bodyH          int // rows between header and footer, from layout()
 
 	// Agent pane capture: captureWanted asks Update to capture the selected
 	// issue's pane; captureInFlight keeps it to one capture at a time.
@@ -3458,6 +3459,7 @@ func (m *Model) layout() {
 	if bodyH < 1 {
 		bodyH = 1
 	}
+	m.bodyH = bodyH
 
 	var paradeW, detailW int
 	switch m.layoutPreset {
@@ -4018,6 +4020,12 @@ func (m Model) View() tea.View {
 			m.parade.View(),
 			rightPanel,
 		)
+	}
+	// Each panel fits its own height; this is the backstop. lipgloss Height
+	// pads but never clips, so one panel that overran pushed the footer and
+	// any input bar off the screen (mg-bfy.8).
+	if m.bodyH > 0 {
+		body = lipgloss.NewStyle().MaxHeight(m.bodyH).Render(body)
 	}
 
 	inputBarStyle := lipgloss.NewStyle().Padding(0, 1).Width(m.width)
