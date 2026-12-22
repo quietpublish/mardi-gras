@@ -34,7 +34,9 @@ dev-gt: build
 # dev-bd runs mg in CLI mode (the bd list refresh loop) against a fake bd
 # (testdata/fake-bd/bin/bd) that serves testdata/sample.jsonl. The .beads/
 # directory is created here because .gitignore excludes every .beads/.
-# Set MG_FAKE_BD_LOG=<file> to log each bd invocation.
+# Set MG_FAKE_BD_LOG=<file> to log each bd invocation, and
+# MG_FAKE_BD_REFUSE_WRITES=1 to have every write refused with bd 1.4's
+# remote-migrate gate (its options show in D).
 dev-bd: build
 	mkdir -p testdata/fake-bd/.beads
 	cd testdata/fake-bd && PATH="$(CURDIR)/testdata/fake-bd/bin:$(PATH)" $(CURDIR)/$(BINARY)

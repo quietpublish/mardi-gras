@@ -171,6 +171,9 @@ type Model struct {
 	// Doctor diagnostics overlay
 	showDoctor bool
 	doctor     views.Doctor
+	// refusalFromLoad is set when the refusal in doctor came from bd list, so
+	// the next successful load clears it.
+	refusalFromLoad bool
 
 	// Recent changes overlay (the bd events journal feed)
 	showChanges bool
@@ -588,6 +591,21 @@ func (m *Model) refuseReadOnly() (tea.Cmd, bool) {
 	toast, cmd := components.ShowToast(msg, components.ToastWarn, toastDuration)
 	m.toast = toast
 	return cmd, true
+}
+
+// noteSchemaRefusal puts bd's options for a refused schema change in the
+// Doctor panel (D) and reports whether err was one. A toast is one row; the
+// options are a list, so a runtime refusal used to show only its first line
+// and, on loads, was retried as an outage (mg-bfy.10). fromLoad marks a
+// refusal the next successful load clears.
+func (m *Model) noteSchemaRefusal(err error, fromLoad bool) bool {
+	hint := data.SchemaSkewHint(err)
+	if hint == "" {
+		return false
+	}
+	m.doctor.SetRefusal(err.Error(), hint)
+	m.refusalFromLoad = fromLoad
+	return true
 }
 
 // startQuickAction initializes the quick-action input bar for comment/assign/label/link.
@@ -1754,10 +1772,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(toastCmd, m.refreshAfterMutation(msg.issueID))
 		}
 		if msg.err != nil {
-			toast, cmd := components.ShowToast(
-				fmt.Sprintf("Failed: %s %s \u2014 %s", msg.action, msg.issueID, msg.err),
-				components.ToastError, toastDuration,
-			)
+			text := fmt.Sprintf("Failed: %s %s \u2014 %s", msg.action, msg.issueID, msg.err)
+			if m.noteSchemaRefusal(msg.err, false) {
+				text = fmt.Sprintf("bd refused %s %s: a schema change needs your decision \u2014 press D", msg.action, msg.issueID)
+			}
+			toast, cmd := components.ShowToast(text, components.ToastError, toastDuration)
 			m.toast = toast
 			return m, cmd
 		}

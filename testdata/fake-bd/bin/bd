@@ -5,11 +5,64 @@
 # invocation with a timestamp, e.g. to count how often mg runs bd list.
 # The events journal reports off unless MG_FAKE_BD_EVENTS=true, and then
 # never has any records.
+# MG_FAKE_BD_REFUSE_WRITES=1 makes every write refuse the way bd 1.4.2 does
+# when a remote-backed database has pending migrations: under --json the
+# remote_migrate_gate block with bd's options on stderr, else one line of
+# prose.
 
 SAMPLE="$(cd "$(dirname "$0")/../.." && pwd)/sample.jsonl"
 
 if [ -n "$MG_FAKE_BD_LOG" ]; then
   echo "$(date +%s) $*" >> "$MG_FAKE_BD_LOG"
+fi
+
+if [ -n "$MG_FAKE_BD_REFUSE_WRITES" ]; then
+  case "$1" in
+    update|close|label|dep|create|note)
+      case " $* " in
+        *" --json "*) cat >&2 <<'GATE'
+{
+  "error": "refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -\u003e v74): migrating clones independently forks the schema (#4259)",
+  "hint": "Coordination decision required: only ONE clone may migrate a shared remote; a second clone migrating independently forks the schema unrecoverably (#4259). Do NOT auto-run a migration — surface remote_migrate_gate.options to the operator and let them choose.",
+  "remote_migrate_gate": {
+    "current_version": 66,
+    "docs": "https://github.com/gastownhall/beads/blob/main/docs/getting-started/upgrading.md#remote-backed-databases-and-multiple-clones",
+    "expected": "exactly one designated clone migrates and publishes; every other clone adopts the result",
+    "fallback_reason": "shared-store",
+    "human_decision_required": true,
+    "latest_version": 74,
+    "observed": "8 pending schema migration(s) and a configured remote",
+    "options": [
+      {
+        "commands": [
+          "bd migrate --force",
+          "bd dolt push"
+        ],
+        "id": "migrate",
+        "risk": "if another clone also migrates independently, the schema forks unrecoverably (#4259)",
+        "when": "you are the single designated migrator (only ONE machine, confirmed with the operator) and no other clone has migrated yet"
+      },
+      {
+        "commands": [
+          "bd bootstrap"
+        ],
+        "id": "adopt",
+        "risk": "re-clones and replaces the local database; push or export unpushed work first or it is lost; on this shared server it also promotes the schema for every co-resident client, and clients still on an older bd will refuse the database until upgraded",
+        "when": "another machine has already migrated and pushed"
+      }
+    ],
+    "pending": 8,
+    "severity": "blocking"
+  },
+  "schema_version": 1
+}
+GATE
+          ;;
+        *) echo 'Error: refusing to auto-apply 8 pending schema migrations to a remote-backed database (v66 -> v74): migrating clones independently forks the schema (#4259)' >&2 ;;
+      esac
+      exit 1
+      ;;
+  esac
 fi
 
 case "$1" in

@@ -290,6 +290,10 @@ func (m *Model) applyIssues(msg data.FileChangedMsg) (cmds []tea.Cmd, touched []
 // handleIssuesLoaded absorbs a successful reload and continues the refresh loop.
 func (m Model) handleIssuesLoaded(msg data.FileChangedMsg) (tea.Model, tea.Cmd) {
 	m.sourceHealth = m.sourceHealth.RecordSuccess()
+	if m.refusalFromLoad {
+		m.doctor.SetRefusal("", "") // bd reads again, so the refusal was resolved
+		m.refusalFromLoad = false
+	}
 	cmds, touched := m.applyIssues(msg)
 	m.journalReloaded(msg.Issues, touched)
 	cmds = append(cmds, m.refreshDone(), m.gatedPollAgentState())
@@ -311,11 +315,18 @@ func (m Model) handleLoadError(msg data.FileWatchErrorMsg) (tea.Model, tea.Cmd) 
 	m.sourceHealth = m.sourceHealth.RecordFailure(msg.Err)
 	cmds := []tea.Cmd{m.gatedPollAgentState()}
 
+	// Recorded on every failure, not only the first: a refusal can follow
+	// an outage whose toast already used the one this streak gets.
+	refused := m.noteSchemaRefusal(msg.Err, true)
+
 	// Toast suppression: only show on the first failure.
 	if m.sourceHealth.ShouldShowToast() {
 		label := fmt.Sprintf("Load failed: %s", msg.Err)
 		if m.sourceMode == data.SourceCLI {
 			label = fmt.Sprintf("bd list failed: %s", msg.Err)
+		}
+		if refused {
+			label = "bd list refused: a schema change needs your decision \u2014 press D"
 		}
 		toast, toastCmd := components.ShowToast(label, components.ToastError, toastDuration)
 		m.toast = toast
