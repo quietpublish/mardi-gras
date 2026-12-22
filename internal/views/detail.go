@@ -308,9 +308,9 @@ func (d *Detail) renderContent() string {
 	// Status row
 	isBlocked := issue.EvaluateDependencies(d.IssueMap, bt).IsBlocked
 
-	statusSym := statusSymbol(issue, isBlocked)
-	statusLabel := paradeLabel(issue, isBlocked)
-	statusStyle := lipgloss.NewStyle().Foreground(statusColor(issue, isBlocked))
+	sec := sectionOf(issue, isBlocked)
+	statusSym, statusLabel := sec.Symbol, sec.Title
+	statusStyle := lipgloss.NewStyle().Foreground(sec.Color)
 	lines = append(lines, d.row("Status:", statusStyle.Render(statusSym+" "+statusLabel+" ("+string(issue.Status)+")")))
 
 	// Type
@@ -1030,23 +1030,6 @@ func (d *Detail) epicProgress(issue *data.Issue) (issueProgress, bool) {
 		return issueProgress{}, false
 	}
 	return progress, true
-}
-
-func paradeLabel(issue *data.Issue, isBlocked bool) string {
-	switch issue.Status {
-	case data.StatusClosed:
-		return "Past the Stand"
-	case data.StatusInProgress:
-		if isBlocked {
-			return "Stalled"
-		}
-		return "Rolling"
-	default:
-		if isBlocked {
-			return "Stalled"
-		}
-		return "Lined Up"
-	}
 }
 
 func truncate(s string, maxLen int) string {

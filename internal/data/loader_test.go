@@ -308,3 +308,37 @@ func TestLoadIssuesEdgeCaseMissingFileNamesPathOnce(t *testing.T) {
 		t.Fatalf("err = %v, want a not-exist error without the path", err)
 	}
 }
+
+// Every bd status lands in the section its meaning calls for, and statuses mg
+// does not know are judged like open, dependencies included (mg-bfy.14).
+func TestParadeGroupStatuses(t *testing.T) {
+	blocker := Issue{ID: "mg-b", Status: StatusOpen}
+	blockedBy := []Dependency{{IssueID: "mg-x", DependsOnID: "mg-b", Type: "blocks"}}
+	cases := []struct {
+		status  Status
+		blocked bool
+		want    ParadeStatus
+	}{
+		{StatusHooked, false, ParadeRolling},
+		{StatusHooked, true, ParadeStalled},
+		{StatusBlocked, false, ParadeStalled},
+		{StatusDeferred, false, ParadeStalled},
+		{StatusPinned, false, ParadeLinedUp},
+		{StatusPinned, true, ParadeStalled},
+		{"review", false, ParadeLinedUp}, // a custom status
+		{"review", true, ParadeStalled},
+		{StatusOpen, false, ParadeLinedUp},
+		{StatusInProgress, false, ParadeRolling},
+		{StatusClosed, true, ParadePastTheStand},
+	}
+	for _, c := range cases {
+		iss := Issue{ID: "mg-x", Status: c.status}
+		if c.blocked {
+			iss.Dependencies = blockedBy
+		}
+		m := BuildIssueMap([]Issue{iss, blocker})
+		if got := m["mg-x"].ParadeGroup(m, DefaultBlockingTypes); got != c.want {
+			t.Errorf("%s (blocked %v): group %d, want %d", c.status, c.blocked, got, c.want)
+		}
+	}
+}

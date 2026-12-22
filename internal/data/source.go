@@ -83,10 +83,12 @@ func parseBdVersionWarning(output string) string {
 }
 
 // FetchIssuesCLI runs `bd list --json --limit 0 --all` and parses the result.
-func FetchIssuesCLI(projectDir string) ([]Issue, error) {
+// skipped counts issues too malformed to read, which are left out rather
+// than failing the load, as LoadIssues does for JSONL lines.
+func FetchIssuesCLI(projectDir string) (issues []Issue, skipped int, err error) {
 	out, err := runWithTimeout(timeoutMedium, "bd", bdListArgs()...)
 	if err != nil {
-		return nil, wrapExitError("bd list --json", err)
+		return nil, 0, wrapExitError("bd list --json", err)
 	}
 	return parseIssuesCLIOutput(out, LoadIssuePrefix(projectDir))
 }
@@ -95,21 +97,34 @@ func bdListArgs() []string {
 	return []string{"list", "--json", "--limit", "0", "--all"}
 }
 
-func parseIssuesCLIOutput(out []byte, expectedPrefix string) ([]Issue, error) {
-	var issues []Issue
-	if err := json.Unmarshal(out, &issues); err != nil {
+// parseIssuesCLIOutput decodes bd list's array one issue at a time, so one
+// malformed issue (an empty created_at, a string priority) is skipped and
+// counted instead of failing the whole load into the JSONL fallback
+// (mg-bfy.9).
+func parseIssuesCLIOutput(out []byte, expectedPrefix string) (issues []Issue, skipped int, err error) {
+	var raws []json.RawMessage
+	if err := json.Unmarshal(out, &raws); err != nil {
 		// Check if bd returned tree-formatted text instead of JSON
 		trimmed := strings.TrimSpace(string(out))
 		if trimmed != "" && !strings.HasPrefix(trimmed, "[") && !strings.HasPrefix(trimmed, "{") {
-			return nil, fmt.Errorf("bd list returned non-JSON output (tree format?) — bd v0.59.0 has a known bug, upgrade to v0.60.0+")
+			return nil, 0, fmt.Errorf("bd list returned non-JSON output (tree format?) — bd v0.59.0 has a known bug, upgrade to v0.60.0+")
 		}
-		return nil, fmt.Errorf("bd list parse: %w", err)
+		return nil, 0, fmt.Errorf("bd list parse: %w", err)
+	}
+	issues = make([]Issue, 0, len(raws))
+	for _, raw := range raws {
+		var issue Issue
+		if err := json.Unmarshal(raw, &issue); err != nil {
+			skipped++
+			continue
+		}
+		issues = append(issues, issue)
 	}
 	if err := validateIssuePrefixes(issues, expectedPrefix); err != nil {
-		return nil, err
+		return nil, skipped, err
 	}
 	SortIssues(issues)
-	return issues, nil
+	return issues, skipped, nil
 }
 
 // BeadsContext holds workspace identity from `bd context --json`.
@@ -291,10 +306,10 @@ func parseIssueDetail(out []byte) (*Issue, error) {
 // (no timer delay). Emits FileChangedMsg on success, FileWatchErrorMsg on failure.
 func FetchIssuesNow(projectDir string) tea.Cmd {
 	return func() tea.Msg {
-		issues, err := FetchIssuesCLI(projectDir)
+		issues, skipped, err := FetchIssuesCLI(projectDir)
 		if err != nil {
 			return FileWatchErrorMsg{Err: err}
 		}
-		return FileChangedMsg{Issues: issues, LastMod: time.Now()}
+		return FileChangedMsg{Issues: issues, LastMod: time.Now(), Skipped: skipped}
 	}
 }
