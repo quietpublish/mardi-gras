@@ -6,6 +6,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,16 +69,7 @@ func main() {
 	}
 
 	// MG_CMD_TIMEOUT env var as alternative to --cmd-timeout flag
-	if *cmdTimeout <= 0 {
-		if envTimeout := os.Getenv("MG_CMD_TIMEOUT"); envTimeout != "" {
-			if v, err := strconv.Atoi(envTimeout); err == nil && v > 0 {
-				*cmdTimeout = v
-			}
-		}
-	}
-	if *cmdTimeout > 300 {
-		*cmdTimeout = 300
-	}
+	*cmdTimeout = resolveCmdTimeout(*cmdTimeout, os.Stderr)
 	if *cmdTimeout > 0 {
 		gastown.SetCmdTimeout(*cmdTimeout)
 		data.SetCmdTimeout(*cmdTimeout)
@@ -198,6 +190,27 @@ func resolveAgentCmd() error {
 		return err
 	}
 	return os.Setenv(agent.AgentCommandEnv, abs)
+}
+
+// resolveCmdTimeout returns the command timeout in seconds: the --cmd-timeout
+// flag when above zero, else MG_CMD_TIMEOUT, capped at 300. Zero means "use the
+// built-in default". A set but invalid MG_CMD_TIMEOUT is reported on w once,
+// and the default stays in force.
+func resolveCmdTimeout(flagVal int, w io.Writer) int {
+	if flagVal <= 0 {
+		flagVal = 0
+		if envTimeout := os.Getenv("MG_CMD_TIMEOUT"); envTimeout != "" {
+			if v, err := strconv.Atoi(envTimeout); err == nil && v > 0 {
+				flagVal = v
+			} else {
+				fmt.Fprintf(w, "Warning: invalid MG_CMD_TIMEOUT %q (want a whole number of seconds greater than 0); using default of 30\n", envTimeout)
+			}
+		}
+	}
+	if flagVal > 300 {
+		flagVal = 300
+	}
+	return flagVal
 }
 
 // applyTheme resolves the color theme from the --theme flag, the MG_THEME env

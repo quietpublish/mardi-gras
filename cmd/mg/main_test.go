@@ -357,3 +357,98 @@ func TestResolveAgentCmdRejectsAMissingWrapper(t *testing.T) {
 		t.Errorf("resolveAgentCmd() = %v, want an error naming %s", err, agent.AgentCommandEnv)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// resolveCmdTimeout tests
+// ---------------------------------------------------------------------------
+
+func TestResolveCmdTimeoutWarnsOnBadEnv(t *testing.T) {
+	for _, bad := range []string{"60s", "abc", "1.5", "0", "-5"} {
+		t.Run(bad, func(t *testing.T) {
+			t.Setenv("MG_CMD_TIMEOUT", bad)
+			var buf strings.Builder
+
+			got := resolveCmdTimeout(0, &buf)
+
+			if got != 0 {
+				t.Errorf("resolveCmdTimeout() = %d, want 0 (default stays in force)", got)
+			}
+			out := buf.String()
+			for _, want := range []string{"MG_CMD_TIMEOUT", `"` + bad + `"`, "whole number", "30"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("warning %q missing %q", out, want)
+				}
+			}
+			if strings.Count(out, "\n") != 1 || !strings.HasSuffix(out, "\n") {
+				t.Errorf("warning %q is not exactly one line", out)
+			}
+		})
+	}
+}
+
+func TestResolveCmdTimeoutValidEnvNoWarning(t *testing.T) {
+	t.Setenv("MG_CMD_TIMEOUT", "60")
+	var buf strings.Builder
+
+	if got := resolveCmdTimeout(0, &buf); got != 60 {
+		t.Errorf("resolveCmdTimeout() = %d, want 60", got)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("unexpected warning %q", buf.String())
+	}
+}
+
+func TestResolveCmdTimeoutUnsetOrEmptyNoWarning(t *testing.T) {
+	for _, val := range []string{"", "unset"} {
+		t.Run("value_"+val, func(t *testing.T) {
+			t.Setenv("MG_CMD_TIMEOUT", "")
+			if val == "unset" {
+				os.Unsetenv("MG_CMD_TIMEOUT")
+			}
+			var buf strings.Builder
+
+			if got := resolveCmdTimeout(0, &buf); got != 0 {
+				t.Errorf("resolveCmdTimeout() = %d, want 0", got)
+			}
+			if buf.Len() != 0 {
+				t.Errorf("unexpected warning %q", buf.String())
+			}
+		})
+	}
+}
+
+func TestResolveCmdTimeoutFlagWinsOverBadEnv(t *testing.T) {
+	t.Setenv("MG_CMD_TIMEOUT", "abc")
+	var buf strings.Builder
+
+	if got := resolveCmdTimeout(45, &buf); got != 45 {
+		t.Errorf("resolveCmdTimeout() = %d, want 45", got)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("unexpected warning %q", buf.String())
+	}
+}
+
+func TestResolveCmdTimeoutCapsAt300(t *testing.T) {
+	t.Setenv("MG_CMD_TIMEOUT", "1000")
+	var buf strings.Builder
+
+	if got := resolveCmdTimeout(0, &buf); got != 300 {
+		t.Errorf("env: resolveCmdTimeout() = %d, want 300", got)
+	}
+	if got := resolveCmdTimeout(999, &buf); got != 300 {
+		t.Errorf("flag: resolveCmdTimeout() = %d, want 300", got)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("unexpected warning %q", buf.String())
+	}
+}
+
+func TestResolveCmdTimeoutNegativeFlagFallsToEnv(t *testing.T) {
+	t.Setenv("MG_CMD_TIMEOUT", "90")
+	var buf strings.Builder
+
+	if got := resolveCmdTimeout(-1, &buf); got != 90 {
+		t.Errorf("resolveCmdTimeout() = %d, want 90", got)
+	}
+}
