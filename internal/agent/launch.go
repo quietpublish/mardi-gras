@@ -66,6 +66,24 @@ func wrapperConfigured() (string, bool) {
 	return v, v != ""
 }
 
+// ParseRuntime reads a runtime name as MG_AGENT_RUNTIME and --agent accept it:
+// "claude", "cursor" (or "cursor-agent") or "codex". An empty string is no
+// preference, "". ok is false for anything else.
+func ParseRuntime(s string) (rt Runtime, ok bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return "", true
+	case "claude":
+		return RuntimeClaude, true
+	case "cursor", "cursor-agent":
+		return RuntimeCursor, true
+	case "codex":
+		return RuntimeCodex, true
+	default:
+		return "", false
+	}
+}
+
 // DetectRuntime returns the agent runtime to launch.
 //
 // If MG_AGENT_RUNTIME is set to "claude", "cursor" (or "cursor-agent"), or
@@ -80,21 +98,10 @@ func wrapperConfigured() (string, bool) {
 // claude. This is what lets a sandbox that exposes nothing but the wrapper
 // launch agents at all.
 func DetectRuntime() Runtime {
-	pref := strings.ToLower(strings.TrimSpace(os.Getenv("MG_AGENT_RUNTIME")))
 	_, wrapped := wrapperConfigured()
-	switch pref {
-	case "claude":
-		if wrapped || onPath("claude") {
-			return RuntimeClaude
-		}
-	case "cursor", "cursor-agent":
-		if wrapped || onPath("cursor-agent") {
-			return RuntimeCursor
-		}
-	case "codex":
-		if wrapped || onPath("codex") {
-			return RuntimeCodex
-		}
+	pref, _ := ParseRuntime(os.Getenv("MG_AGENT_RUNTIME"))
+	if pref != "" && (wrapped || onPath(string(pref))) {
+		return pref
 	}
 	if onPath("claude") {
 		return RuntimeClaude

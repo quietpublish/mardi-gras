@@ -7,9 +7,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -68,7 +70,13 @@ func main() {
 		os.Setenv(agent.AgentCommandEnv, *agentCmd)
 	}
 
-	// MG_CMD_TIMEOUT env var as alternative to --cmd-timeout flag
+	// MG_CMD_TIMEOUT env var as alternative to --cmd-timeout flag. Visit sees
+	// only the flags that were passed, so it tells --cmd-timeout 0 from unset.
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "cmd-timeout" && *cmdTimeout <= 0 {
+			warnBadSetting(os.Stderr, "--cmd-timeout", f.Value.String(), "a whole number of seconds greater than 0", "ignoring it")
+		}
+	})
 	*cmdTimeout = resolveCmdTimeout(*cmdTimeout, os.Stderr)
 	if *cmdTimeout > 0 {
 		gastown.SetCmdTimeout(*cmdTimeout)
@@ -81,6 +89,16 @@ func main() {
 	// MG_JEV_API_KEY nothing here changes anything.
 	if *noJev {
 		os.Setenv(jev.EnvToggle, "off")
+	}
+
+	// Report bad settings here, before --version and --status return and before
+	// the TUI takes the terminal, but after the flags above have overridden the
+	// env: a value that a flag replaced is not worth a warning.
+	warnBadSettings(os.Stderr, *agentRuntime != "", *noAnimations)
+	theme := resolveTheme(*themeFlag, os.Stderr)
+	// The app reads the Jev config itself; this call is only for the warning.
+	if _, err := jev.FromEnv(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v; running without Jev\n", err)
 	}
 
 	if *showVersion {
@@ -155,12 +173,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Run TUI. The app reads the Jev config itself; the warning for a
-	// misconfigured one belongs on stderr before the TUI takes the terminal.
-	if _, err := jev.FromEnv(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v; running without Jev\n", err)
-	}
-	applyTheme(*themeFlag)
+	// Run TUI
+	applyTheme(theme)
 	guard := app.NewOSCGuard()
 	model := app.NewWithGuard(issues, source, blockingTypes, guard, *noAnimations, filters).WithSkippedLines(skipped)
 	p := tea.NewProgram(model, tea.WithFilter(guard.Filter()))
@@ -213,27 +227,90 @@ func resolveCmdTimeout(flagVal int, w io.Writer) int {
 	return flagVal
 }
 
-// applyTheme resolves the color theme from the --theme flag, the MG_THEME env
-// var, or (in auto mode) the terminal's reported background color. It must run
-// before tea.NewProgram: the auto probe queries the tty directly, and the ui
-// package rebakes every style when the theme switches. Detection failures
-// (pipes, terminals that ignore OSC 11) fall back to the dark default.
-func applyTheme(flagVal string) {
+// warnBadSettings reports on w each environment setting that accepts only
+// certain values and holds another one. It only reports: whatever reads the
+// setting keeps its own fallback. Blank values count as unset. MG_CMD_TIMEOUT,
+// MG_THEME and MG_JEV_URL are reported where they are resolved.
+//
+// Call it after the flags have been folded into the env. agentFromFlag says
+// MG_AGENT_RUNTIME came from --agent, and noAnimations that animations are
+// already off, which leaves MG_NO_ANIMATIONS with nothing to decide.
+func warnBadSettings(w io.Writer, agentFromFlag, noAnimations bool) {
+	v := os.Getenv("MG_AGENT_RUNTIME")
+	if _, ok := agent.ParseRuntime(v); !ok {
+		name := "MG_AGENT_RUNTIME"
+		if agentFromFlag {
+			name = "--agent"
+		}
+		warnBadSetting(w, name, v, "claude, cursor, cursor-agent, or codex", "using the default detection order")
+	}
+	if v := os.Getenv("MG_NO_ANIMATIONS"); !noAnimations && strings.TrimSpace(v) != "" {
+		warnBadSetting(w, "MG_NO_ANIMATIONS", v, "1", "animations stay on")
+	}
+	if v := os.Getenv("MG_EVENTS"); !isOneOf(v, "", "off", "auto") {
+		warnBadSetting(w, "MG_EVENTS", v, "off or auto", "using auto")
+	}
+	if v := os.Getenv("MG_BD_SERVE"); strings.TrimSpace(v) != "" && !isHTTPURL(v) {
+		warnBadSetting(w, "MG_BD_SERVE", v, "an http(s) URL", "ignoring it")
+	}
+	if v := os.Getenv(jev.EnvToggle); !isOneOf(v, "", "off") {
+		warnBadSetting(w, jev.EnvToggle, v, "off", "ignoring it")
+	}
+	v = os.Getenv(jev.EnvScope)
+	if _, ok := data.ParseSnapshotScope(v); !ok {
+		warnBadSetting(w, jev.EnvScope, v, "minimal or standard", "using standard")
+	}
+}
+
+func warnBadSetting(w io.Writer, name, value, want, effect string) {
+	fmt.Fprintf(w, "Warning: invalid %s %q (want %s); %s\n", name, value, want, effect)
+}
+
+// isOneOf matches the way the settings' readers do: ignoring case and
+// surrounding space.
+func isOneOf(v string, accepted ...string) bool {
+	return slices.Contains(accepted, strings.ToLower(strings.TrimSpace(v)))
+}
+
+func isHTTPURL(v string) bool {
+	u, err := url.Parse(strings.TrimSpace(v))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
+// resolveTheme returns the color theme to apply, "light", "dark" or "auto",
+// from the --theme flag or the MG_THEME env var. An unknown one is reported on
+// w once, and dark is used.
+func resolveTheme(flagVal string, w io.Writer) string {
 	mode := flagVal
 	if mode == "" {
 		mode = os.Getenv("MG_THEME")
 	}
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+	switch m := strings.ToLower(strings.TrimSpace(mode)); m {
+	case "light", "dark", "auto":
+		return m
+	case "":
+		return "auto"
+	default:
+		fmt.Fprintf(w, "Warning: unknown theme %q (want auto, dark, or light); using dark\n", mode)
+		return "dark"
+	}
+}
+
+// applyTheme applies a theme from resolveTheme; auto follows the terminal's
+// reported background color. It must run before tea.NewProgram: the auto probe
+// queries the tty directly, and the ui package rebakes every style when the
+// theme switches. Detection failures (pipes, terminals that ignore OSC 11)
+// fall back to the dark default.
+func applyTheme(theme string) {
+	switch theme {
 	case "light":
 		ui.SetTheme(ui.ThemeLight)
 	case "dark":
 		ui.SetTheme(ui.ThemeDark)
-	case "", "auto":
+	case "auto":
 		if !lipgloss.HasDarkBackground(os.Stdin, os.Stdout) {
 			ui.SetTheme(ui.ThemeLight)
 		}
-	default:
-		fmt.Fprintf(os.Stderr, "Warning: unknown theme %q (want auto, dark, or light); using dark\n", mode)
 	}
 }
 

@@ -18,7 +18,7 @@ MG_AGENT_RUNTIME=cursor mg        # same shape via env var
 MG_AGENT_RUNTIME=claude mg        # force claude even if you have other tools installed
 ```
 
-Accepted values are `claude`, `cursor` (or `cursor-agent`), and `codex`. The override is honored only if the matching binary is on PATH (or a [wrapper](#launching-through-a-wrapper) is configured) — if you request a runtime that isn't installed, mg falls back to the default detection order rather than failing silently. Unknown values are ignored.
+Accepted values are `claude`, `cursor` (or `cursor-agent`), and `codex`. The override is honored only if the matching binary is on PATH (or a [wrapper](#launching-through-a-wrapper) is configured) — if you request a runtime that isn't installed, mg falls back to the default detection order rather than failing silently. Any other value falls back to the same order, with a warning on stderr at startup.
 
 The override applies only to mg's local launch path. When an orchestrator is available, the `a` key dispatches through it (`gt sling`, or the Gas City sling endpoint) and the runtime is chosen by the formula (see [Gas Town docs](https://github.com/gastownhall/gastown)). Gas Town v1.1.0+ has first-class codex support via `gt sling --agent codex`, and mg propagates that automatically — see [Gas Town routing for Codex](#gas-town-routing-for-codex) below.
 

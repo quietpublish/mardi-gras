@@ -165,7 +165,7 @@ mg --status                             # tmux status-line summary, then exit
 mg --version
 ```
 
-Every option has an environment variable so you can set it once: `MG_BLOCK_TYPES`, `MG_THEME`, `MG_AGENT_RUNTIME`, `MG_AGENT_CMD`, `MG_CMD_TIMEOUT`, `MG_NO_ANIMATIONS=1`. `MG_EVENTS=off` keeps plain polling even when the bd events journal is on, and `MG_BD_SERVE` follows it through a running `bd serve` (see [Live updates](#live-updates)). `MG_DEBUG=1` writes `mg-debug.log` in the current directory. `MG_GC_API` and `MG_GC_CITY` select the Gas City backend, as above. `MG_JEV_API_KEY` turns on the [Jev judge](#judge-with-jev-optional), and `MG_JEV=off` is the same as `--no-jev`.
+Every option has an environment variable so you can set it once: `MG_BLOCK_TYPES`, `MG_THEME`, `MG_AGENT_RUNTIME`, `MG_AGENT_CMD`, `MG_CMD_TIMEOUT`, `MG_NO_ANIMATIONS=1`. `MG_EVENTS=off` keeps plain polling even when the bd events journal is on (`auto`, the default, uses it), and `MG_BD_SERVE` follows it through a running `bd serve` (see [Live updates](#live-updates)). `MG_DEBUG=1` writes `mg-debug.log` in the current directory. `MG_GC_API` and `MG_GC_CITY` select the Gas City backend, as above. `MG_JEV_API_KEY` turns on the [Jev judge](#judge-with-jev-optional), and `MG_JEV=off` is the same as `--no-jev`.
 
 ## Live updates
 
