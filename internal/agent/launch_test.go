@@ -137,6 +137,26 @@ func TestDetectRuntimeEnvOverrideCodexFallsBackWhenMissing(t *testing.T) {
 	}
 }
 
+func TestParseRuntime(t *testing.T) {
+	cases := []struct {
+		value string
+		want  Runtime
+		ok    bool
+	}{
+		{"", "", true},
+		{"claude", RuntimeClaude, true},
+		{" Cursor ", RuntimeCursor, true},
+		{"cursor-agent", RuntimeCursor, true},
+		{"CODEX", RuntimeCodex, true},
+		{"cluade", "", false},
+	}
+	for _, c := range cases {
+		if got, ok := ParseRuntime(c.value); got != c.want || ok != c.ok {
+			t.Errorf("ParseRuntime(%q) = %q, %v; want %q, %v", c.value, got, ok, c.want, c.ok)
+		}
+	}
+}
+
 func TestDetectRuntimeWrapperAloneIsAnAgent(t *testing.T) {
 	// A sandbox that exposes only the wrapper, no agent binary at all.
 	withFakePath(t /* no fakes */)
