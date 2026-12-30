@@ -18,6 +18,7 @@ internal/
     codex.go              Codex app-server session lifecycle, transcript + approval routing
     confetti.go           Confetti celebration animation on issue close
     deferred_keys.go      Short-delay key staging so the OSC guard can spot fragments
+    reads.go              readSeq: numbers background reads so an older reading never replaces a newer one
     oscguard.go           Filters terminal capability-reply traffic out of the key stream
     debug.go              Opt-in action/route/state logging
     jev.go                Jev loop: startup probe, hash-cached sweeps over changed issues, footer status
@@ -267,7 +268,15 @@ type Model struct {
 - Header shimmer + spinner ticks, unless `--no-animations`
 - In CLI mode only: `fetchCurrentIssue`, `fetchDoctorDiagnostics`, and `fetchBeadsContext` (the last also carries the `bd` version, which feeds `data.BdVersionWarning`)
 
-**Update(msg)** routes messages. Results of background work (refresh ticks and results, the bd health check, gt status and patrol scans, and the animation and toast timers) go first through `updateBackground` (`internal/app/background.go`). Every other message goes to an open modal (palette, form, dialog, text input) when there is one, and a modal drops what it doesn't understand. Each background message closes an in-flight gate or re-arms a timer, so losing one to a modal would stall its loop for the session. The main ones:
+**Update(msg)** routes messages. Results of background work go first through `updateBackground` (`internal/app/background.go`): refresh ticks and results, the bd health check, gt status and patrol scans, the animation and toast timers, and the finished result of anything mg started (bd writes, orchestrator actions, and the reads of convoys, inbox, costs, vitals, activity, comments, issue detail and molecules; `isResultMsg` lists them, `handleResult` applies them). Every other message goes to an open modal (palette, form, dialog, text input) when there is one, and a modal drops what it doesn't understand. A background message closes an in-flight gate, re-arms a timer, or tells the user something and starts the reload that follows, so losing one to a modal would stall a loop or swallow an error.
+
+Three rules keep background results from fighting the user or each other:
+
+- **A result never takes the screen or the keys.** It is applied behind the open modal and leaves the modal's text alone. A result that would open something (the formula picker) does not open it over a dialog or input; it says so in a toast instead.
+- **A toast raised while a full-screen modal is open is held.** The palette, forms and dialogs replace the whole screen, toast row included, so a toast would expire unseen. `updateBackground` moves it to `pendingToasts` and `Update` shows the held toasts, one at a time, once the modal has closed. Text inputs draw in the bottom bar and leave the toast row visible, so their toasts show at once.
+- **An older reading never replaces a newer one.** Each read takes a number from `readSeq` (`internal/app/reads.go`) when its Cmd is built, keyed by kind (and issue, for comments, detail and molecule). The result carries it as `seq`, and a successful result is shown only if nothing numbered later has been shown for that key. Nothing waits on a read, so a slow or failed one never blocks the next, and the reload after the user's last action is what ends up on screen even when an earlier, slower read lands after it.
+
+The main messages:
 
 | Message | Handler |
 |---|---|
@@ -287,7 +296,7 @@ type Model struct {
 | `patrolScanMsg` | Merge `gt patrol scan` findings into the problems list |
 | **Sling/dispatch** | |
 | `slingResultMsg` | Show toast, reload file |
-| `formulaListMsg` | Populate formula picker |
+| `formulaListMsg` | Populate formula picker (not over an open modal or input) |
 | `unslingResultMsg` | Show toast, reload file |
 | `multiSlingResultMsg` | Show toast, reload file |
 | `nudgeResultMsg` | Show toast |

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"github.com/matt-wright86/mardi-gras/internal/codexstore"
-	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,6 +97,14 @@ type Model struct {
 
 	// Toast notification
 	toast components.Toast
+	// pendingToasts holds what a background result had to say while a
+	// full-screen modal covered the toast row; they show once it closes.
+	pendingToasts []components.Toast
+
+	// reads orders the background reads (inbox, convoys, costs, ...) so an
+	// older reading never replaces a newer one. A pointer: the fetch Cmds are
+	// built from copies of the Model.
+	reads *readSeq
 
 	// Confetti animation
 	confetti Confetti
@@ -355,6 +362,7 @@ func NewWithGuard(issues []data.Issue, source data.Source, blockingTypes map[str
 		gtEnv:          gtEnv,
 		driver:         gastown.SelectDriver(),
 		changedIDs:     make(map[string]time.Time),
+		reads:          newReadSeq(),
 		sourceMode:     source.Mode,
 		metadataSchema: metaSchema,
 		startedAt:      time.Now(),
@@ -547,11 +555,11 @@ func (m *Model) activateGasTown() tea.Cmd {
 	m.gasTown.SetStatus(m.townStatus, m.gtEnv)
 
 	cmds := []tea.Cmd{
-		m.fetchConvoyList,
-		m.fetchMailInbox,
-		m.fetchCosts,
-		m.fetchActivity,
-		m.fetchVitals,
+		m.fetchConvoyList(),
+		m.fetchMailInbox(),
+		m.fetchCosts(),
+		m.fetchActivity(),
+		m.fetchVitals(),
 		m.gatedPollAgentState(),
 	}
 	if !m.gasTownTicking {
@@ -803,6 +811,7 @@ type decommissionResultMsg struct {
 }
 
 type convoyListMsg struct {
+	seq     uint64 // order of the read (readSeq)
 	convoys []gastown.ConvoyDetail
 	err     error
 }
@@ -823,6 +832,7 @@ type convoyCreateResultMsg struct {
 }
 
 type mailInboxMsg struct {
+	seq      uint64 // order of the read (readSeq)
 	messages []gastown.MailMessage
 	err      error
 }
@@ -863,6 +873,7 @@ type convoyUnwatchResultMsg struct {
 }
 
 type moleculeDAGMsg struct {
+	seq      uint64 // order of the read (readSeq)
 	issueID  string
 	dag      *gastown.DAGInfo
 	progress *gastown.MoleculeProgress
@@ -875,28 +886,33 @@ type moleculeStepDoneMsg struct {
 }
 
 type commentsMsg struct {
+	seq      uint64 // order of the read (readSeq)
 	issueID  string
 	comments []gastown.Comment
 	err      error
 }
 
 type issueDetailMsg struct {
+	seq     uint64 // order of the read (readSeq)
 	issueID string
 	issue   *data.Issue
 	err     error
 }
 
 type costsMsg struct {
+	seq   uint64 // order of the read (readSeq)
 	costs *gastown.CostsOutput
 	err   error
 }
 
 type activityMsg struct {
+	seq    uint64 // order of the read (readSeq)
 	events []gastown.Event
 	err    error
 }
 
 type vitalsMsg struct {
+	seq    uint64 // order of the read (readSeq)
 	vitals *gastown.Vitals
 	err    error
 }
@@ -950,6 +966,14 @@ type headerShimmerMsg struct{}
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	nm, ok := next.(Model)
+	if ok {
+		// A result that came in behind a full-screen modal is told once the
+		// modal is gone.
+		var held tea.Cmd
+		nm, held = nm.showHeldToast()
+		cmd = batchCmds(cmd, held)
+		next = nm
+	}
 	if ok && nm.oscGuard != nil {
 		nm.oscGuard.SetTextEntry(nm.inTextEntry())
 	}
@@ -1414,259 +1438,14 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKeyPress(msg, !skipDeferredKeyBuffer)
 
-	case skippedLinesMsg:
-		toast, cmd := components.ShowToast(fmt.Sprintf("Skipped %d malformed issue(s)", msg.n), components.ToastWarn, toastDuration)
-		m.toast = toast
-		return m, cmd
-
 	case refreshTickMsg:
 		return m.handleRefreshTick(msg)
 
 	case refreshResultMsg:
 		return m.handleRefreshResult(msg)
 
-	case agentLaunchedMsg:
-		agents := make(map[string]string, len(m.activeAgents)+1)
-		maps.Copy(agents, m.activeAgents)
-		agents[msg.issueID] = msg.windowName
-		m.setActiveAgents(agents)
-		toast, cmd := components.ShowToast(
-			fmt.Sprintf("Agent launched for %s", msg.issueID),
-			components.ToastSuccess, toastDuration,
-		)
-		m.toast = toast
-		return m, cmd
-
-	case agentLaunchErrorMsg:
-		toast, cmd := components.ShowToast(
-			fmt.Sprintf("Agent launch failed: %s", msg.err),
-			components.ToastError, toastDuration,
-		)
-		m.toast = toast
-		return m, cmd
-
 	case components.ApprovalDialogResult:
 		return m.handleApprovalDialogResult(msg)
-
-	case slingResultMsg:
-		label := fmt.Sprintf("Slung %s to polecat", msg.issueID)
-		if msg.formula != "" {
-			label = fmt.Sprintf("Slung %s with %s formula", msg.issueID, msg.formula)
-		}
-		return m.toastResult(msg.err,
-			fmt.Sprintf("Sling failed for %s", msg.issueID),
-			label, m.gatedPollAgentState())
-
-	case formulaListMsg:
-		if msg.err != nil || len(msg.formulas) == 0 {
-			var slingCmd tea.Cmd
-			runtime := m.agentRuntime
-			driver := m.driver
-			if m.formulaMulti != nil {
-				ids := m.formulaMulti
-				slingCmd = func() tea.Msg {
-					err := slingMultipleWithRuntime(driver, ids, runtime)
-					return multiSlingResultMsg{count: len(ids), err: err}
-				}
-			} else {
-				issueID := m.formulaTarget
-				slingCmd = func() tea.Msg {
-					err := slingWithRuntime(driver, issueID, runtime)
-					return slingResultMsg{issueID: issueID, err: err}
-				}
-			}
-			m.formulaPicking = false
-			m.formulaTarget = ""
-			m.formulaMulti = nil
-			toast, toastCmd := components.ShowToast(
-				"No formulas available \u2014 using plain sling",
-				components.ToastInfo, toastDuration,
-			)
-			m.toast = toast
-			return m, tea.Batch(toastCmd, slingCmd)
-		}
-		// The picker's list is also the freshest installed-formula list.
-		m.jevFormula.formulas = msg.formulas
-		m.jevFormula.fetchedAt = m.jev.now()
-		cmds := m.formulaPickerCommands(msg.formulas, m.formulaTarget)
-		m.formulaPicking = true
-		m.showPalette = true
-		m.palette = components.NewPalette(m.width, m.height, cmds)
-		return m, m.palette.Init()
-
-	case unslingResultMsg:
-		return m.toastResult(msg.err,
-			fmt.Sprintf("Unsling failed for %s", msg.issueID),
-			fmt.Sprintf("Unslung %s", msg.issueID),
-			m.gatedPollAgentState())
-
-	case multiSlingResultMsg:
-		label := fmt.Sprintf("Slung %d issues", msg.count)
-		if msg.formula != "" {
-			label = fmt.Sprintf("Slung %d issues with %s formula", msg.count, msg.formula)
-		}
-		return m.toastResult(msg.err, "Multi-sling failed", label, m.gatedPollAgentState())
-
-	case nudgeResultMsg:
-		label := fmt.Sprintf("Nudged %s", msg.target)
-		if msg.message != "" {
-			display := msg.message
-			if len(display) > 30 {
-				display = display[:27] + "..."
-			}
-			label = fmt.Sprintf("Nudged %s: %s", msg.target, display)
-		}
-		return m.toastResult(msg.err,
-			fmt.Sprintf("Nudge failed for %s", msg.target), label)
-
-	case handoffResultMsg:
-		return m.toastResult(msg.err,
-			fmt.Sprintf("Handoff failed for %s", msg.target),
-			fmt.Sprintf("Handoff initiated for %s", msg.target),
-			m.gatedPollAgentState())
-
-	case decommissionResultMsg:
-		return m.toastResult(msg.err,
-			fmt.Sprintf("Decommission failed for %s", msg.address),
-			fmt.Sprintf("Decommissioned %s", msg.address),
-			m.gatedPollAgentState())
-
-	case convoyListMsg:
-		if msg.err == nil {
-			m.gasTown.SetConvoyDetails(msg.convoys)
-		}
-		return m, nil
-
-	case convoyCreateResultMsg:
-		return m.toastResult(msg.err,
-			"Convoy create failed",
-			fmt.Sprintf("Convoy %q created", msg.name),
-			m.fetchConvoyList)
-
-	case convoyLandResultMsg:
-		return m.toastResult(msg.err,
-			"Convoy land failed",
-			fmt.Sprintf("Convoy %s landed", msg.convoyID),
-			m.fetchConvoyList, m.gatedPollAgentState())
-
-	case convoyCloseResultMsg:
-		return m.toastResult(msg.err,
-			"Convoy close failed",
-			fmt.Sprintf("Convoy %s closed", msg.convoyID),
-			m.fetchConvoyList)
-
-	case mailInboxMsg:
-		if msg.err == nil {
-			m.gasTown.SetMailMessages(msg.messages)
-		}
-		return m, nil
-
-	case mailReplyResultMsg:
-		return m.toastResult(msg.err, "Reply failed", "Reply sent", m.fetchMailInbox)
-
-	case mailArchiveResultMsg:
-		return m.toastResult(msg.err,
-			"Archive failed",
-			fmt.Sprintf("Archived %s", msg.messageID),
-			m.fetchMailInbox)
-
-	case mailSendResultMsg:
-		display := msg.subject
-		if len(display) > 30 {
-			display = display[:27] + "..."
-		}
-		return m.toastResult(msg.err,
-			"Send failed",
-			fmt.Sprintf("Sent to %s: %s", msg.address, display),
-			m.fetchMailInbox)
-
-	case mailMarkReadResultMsg:
-		if msg.err == nil {
-			return m, m.fetchMailInbox
-		}
-		return m, nil
-
-	case mailMarkAllReadResultMsg:
-		return m.toastResult(msg.err, "Mark all read failed", "All messages marked read", m.fetchMailInbox)
-
-	case convoyWatchResultMsg:
-		return m.toastResult(msg.err,
-			"Watch failed",
-			fmt.Sprintf("Watching convoy %s", msg.convoyID))
-
-	case convoyUnwatchResultMsg:
-		return m.toastResult(msg.err,
-			"Unwatch failed",
-			fmt.Sprintf("Unwatched convoy %s", msg.convoyID))
-
-	case moleculeDAGMsg:
-		if msg.err == nil && msg.dag != nil {
-			// Only apply if still viewing the same issue
-			if m.detail.Issue != nil && m.detail.Issue.ID == msg.issueID {
-				m.detail.SetMolecule(msg.issueID, msg.dag, msg.progress)
-			}
-		}
-		return m, nil
-
-	case moleculeStepDoneMsg:
-		if msg.err != nil {
-			toast, cmd := components.ShowToast(
-				fmt.Sprintf("Step done failed: %s", msg.err),
-				components.ToastError, toastDuration,
-			)
-			m.toast = toast
-			return m, cmd
-		}
-		label := fmt.Sprintf("Step %s done", msg.result.StepID)
-		if msg.result.Complete {
-			label = "Molecule complete!"
-		} else if msg.result.NextStepTitle != "" {
-			label = fmt.Sprintf("Step done, next: %s", msg.result.NextStepTitle)
-		}
-		toast, cmd := components.ShowToast(label, components.ToastSuccess, toastDuration)
-		m.toast = toast
-		// Re-fetch molecule data to reflect the change
-		cmds := []tea.Cmd{cmd}
-		if m.detail.Issue != nil && m.detail.MoleculeIssueID != "" {
-			issueID := m.detail.Issue.ID
-			cmds = append(cmds, m.fetchMoleculeDAG(issueID))
-		}
-		return m, tea.Batch(cmds...)
-
-	case commentsMsg:
-		if msg.err == nil {
-			if m.detail.Issue != nil && m.detail.Issue.ID == msg.issueID {
-				m.detail.SetComments(msg.issueID, msg.comments)
-			}
-		}
-		return m, nil
-
-	case issueDetailMsg:
-		if msg.err == nil && msg.issue != nil {
-			if m.detail.Issue != nil && m.detail.Issue.ID == msg.issueID {
-				m.detail.SetRichDetail(msg.issueID, msg.issue)
-			}
-		}
-		return m, nil
-
-	case costsMsg:
-		if msg.err == nil && msg.costs != nil {
-			m.gasTown.SetCosts(msg.costs)
-			m.recomputeVelocity()
-		}
-		return m, nil
-
-	case activityMsg:
-		if msg.err == nil && len(msg.events) > 0 {
-			m.gasTown.SetEvents(msg.events)
-		}
-		return m, nil
-
-	case vitalsMsg:
-		if msg.err == nil && msg.vitals != nil {
-			m.gasTown.SetVitals(msg.vitals)
-		}
-		return m, nil
 
 	case views.ProblemJumpMsg:
 		// Close Problems and select the issue, so the detail pane shows it.
@@ -1694,181 +1473,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.executeRecovery(msg)
 
-	case recoveryResultMsg:
-		return m.handleRecoveryResult(msg)
-
-	case pruneResultMsg:
-		if msg.err != nil {
-			prefix := "bd prune"
-			if msg.dryRun {
-				prefix = "bd prune --dry-run"
-			}
-			toast, cmd := components.ShowToast(
-				fmt.Sprintf("%s: %s", prefix, msg.err),
-				components.ToastError, toastDuration,
-			)
-			m.toast = toast
-			return m, cmd
-		}
-		label := "Pruned"
-		if msg.dryRun {
-			label = "Prune preview"
-		}
-		summary := msg.summary
-		if summary == "" {
-			summary = "(no output)"
-		}
-		toast, cmd := components.ShowToast(
-			fmt.Sprintf("%s: %s", label, summary),
-			components.ToastSuccess, toastDuration,
-		)
-		m.toast = toast
-		if !msg.dryRun {
-			// Force refresh so the parade drops any pruned issues.
-			m.lastFileMod = time.Time{}
-			refresh := m.refreshAfterMutation("")
-			return m, tea.Batch(cmd, refresh)
-		}
-		return m, cmd
-
-	case claimNextReadyMsg:
-		if msg.err != nil {
-			toast, cmd := components.ShowToast(
-				fmt.Sprintf("bd ready --claim: %s", msg.err),
-				components.ToastError, toastDuration,
-			)
-			m.toast = toast
-			return m, cmd
-		}
-		if msg.issue == nil {
-			text, level := "No ready work to claim", components.ToastInfo
-			if msg.stale != "" {
-				text, level = "bd found no ready work, but "+msg.stale, components.ToastWarn
-			}
-			toast, cmd := components.ShowToast(text, level, toastDuration)
-			m.toast = toast
-			return m, cmd
-		}
-		toast, toastCmd := components.ShowToast(
-			fmt.Sprintf("Claimed %s — %s", msg.issue.ID, msg.issue.Title),
-			components.ToastSuccess, toastDuration,
-		)
-		m.toast = toast
-		m.pendingSelectID = msg.issue.ID
-		m.detail.RichIssueID = ""
-		m.lastFileMod = time.Time{}
-		refresh := m.refreshAfterMutation(msg.issue.ID)
-		return m, tea.Batch(toastCmd, refresh)
-
-	case mutateResultMsg:
-		if errors.Is(msg.err, data.ErrChangedElsewhere) {
-			// bd's guard caught a change mg never saw, so nothing was written.
-			// Show the issue as it is now rather than an error to retry.
-			toast, toastCmd := components.ShowToast(
-				fmt.Sprintf("%s changed elsewhere \u2014 %s not saved, reloaded", msg.issueID, msg.action),
-				components.ToastWarn, toastDuration,
-			)
-			m.toast = toast
-			m.lastFileMod = time.Time{}
-			return m, tea.Batch(toastCmd, m.refreshAfterMutation(msg.issueID))
-		}
-		if msg.err != nil {
-			text := fmt.Sprintf("Failed: %s %s \u2014 %s", msg.action, msg.issueID, msg.err)
-			if m.noteSchemaRefusal(msg.err, false) {
-				text = fmt.Sprintf("bd refused %s %s: a schema change needs your decision \u2014 press D", msg.action, msg.issueID)
-			}
-			toast, cmd := components.ShowToast(text, components.ToastError, toastDuration)
-			m.toast = toast
-			return m, cmd
-		}
-		text, level := fmt.Sprintf("%s \u2192 %s", msg.issueID, msg.action), components.ToastSuccess
-		if msg.warn != "" {
-			text, level = text+" ("+msg.warn+")", components.ToastWarn
-		}
-		toast, toastCmd := components.ShowToast(text, level, toastDuration)
-		m.toast = toast
-		if msg.action == "noted" {
-			m.detail.RichIssueID = ""
-		}
-		// Refetch the COMMENTS list with the reload below, rather than
-		// leaving mg's own comment out until the selection changes.
-		if msg.action == "comment added" && m.detail.CommentsIssueID == msg.issueID {
-			m.detail.CommentsIssueID = ""
-		}
-		if msg.claimedID != "" {
-			m.pendingSelectID = msg.claimedID
-			m.detail.RichIssueID = ""
-		}
-		if msg.createdID != "" {
-			m.pendingSelectID = msg.createdID
-		}
-		// Force reload: reset lastFileMod for JSONL, or immediate fetch for CLI
-		m.lastFileMod = time.Time{}
-		cmds := []tea.Cmd{toastCmd, m.refreshAfterMutation(msg.issueID)}
-		// Trigger confetti on close
-		isClose := strings.HasPrefix(msg.action, "closed")
-		if !m.noAnimations && isClose && m.width > 0 && m.height > 0 {
-			m.confetti = NewConfetti(m.width, m.height)
-			cmds = append(cmds, m.confetti.Tick())
-		}
-		return m, tea.Batch(cmds...)
-
-	case currentIssueMsg:
-		if msg.issueID == "" {
-			return m, nil
-		}
-		m.currentIssueID = msg.issueID
-		if len(m.parade.Items) > 0 {
-			m.restoreParadeSelection(msg.issueID)
-			m.syncSelection()
-		} else {
-			m.pendingCurrentID = msg.issueID
-		}
-		return m, nil
-
-	case doctorResultMsg:
-		if msg.result == nil {
-			return m, nil
-		}
-		m.doctorResult = msg.result
-		// Convert data.DoctorDiagnostic to gastown.DoctorDiagnostic
-		var diags []gastown.DoctorDiagnostic
-		for _, d := range msg.result.Diagnostics {
-			diags = append(diags, gastown.DoctorDiagnostic{
-				Name:        d.Name,
-				Status:      d.Status,
-				Category:    d.Category,
-				Explanation: d.Explanation,
-				Commands:    d.Commands,
-			})
-		}
-		m.doctorProblems = gastown.DoctorProblems(diags)
-		if m.showProblems {
-			m.problems.SetProblems(m.allProblems())
-		}
-		if m.showDoctor {
-			m.doctor.SetResult(msg.result)
-		}
-		return m, nil
-
-	case beadsContextMsg:
-		m.beadsContext = msg.ctx
-		// bd reports its own version here, so a known-bad install is caught
-		// without spawning `bd --version` on top of the context fetch.
-		if msg.ctx != nil {
-			if warning := data.BdVersionWarning(msg.ctx.BdVersion); warning != "" {
-				toast, toastCmd := components.ShowToast(warning, components.ToastWarn, criticalToastDuration)
-				m.toast = toast
-				return m, toastCmd
-			}
-		}
-		return m, nil
-
-	case agentFinishedMsg:
-		// Reset lastFileMod to force reload on next poll cycle.
-		m.lastFileMod = time.Time{}
-		refresh := m.requestRefresh()
-		return m, tea.Batch(refresh, m.gatedPollAgentState())
 	}
 
 	// Forward to detail viewport (or Gas Town viewport) when focused
@@ -3419,7 +3023,7 @@ func (m *Model) maybeFetchIssueDetail() tea.Cmd {
 	if m.detail.RichIssueID == issue.ID {
 		return nil
 	}
-	return fetchIssueDetail(issue.ID)
+	return m.fetchIssueDetail(issue.ID)
 }
 
 // detailFetchBatch returns Cmds to refetch molecule, comments, and rich detail
@@ -3912,54 +3516,76 @@ func pollTmuxAgentState() tea.Msg {
 }
 
 // fetchConvoyList returns a Cmd that fetches convoy details via the active driver.
-func (m Model) fetchConvoyList() tea.Msg {
-	convoys, err := m.driver.ConvoyList(context.Background())
-	return convoyListMsg{convoys: convoys, err: err}
+func (m Model) fetchConvoyList() tea.Cmd {
+	seq := m.reads.next(readConvoys)
+	driver := m.driver
+	return func() tea.Msg {
+		convoys, err := driver.ConvoyList(context.Background())
+		return convoyListMsg{seq: seq, convoys: convoys, err: err}
+	}
 }
 
 // fetchMailInbox returns a Cmd that fetches mail messages via the active driver.
-func (m Model) fetchMailInbox() tea.Msg {
-	msgs, err := m.driver.MailInbox(context.Background(), false)
-	return mailInboxMsg{messages: msgs, err: err}
+func (m Model) fetchMailInbox() tea.Cmd {
+	seq := m.reads.next(readInbox)
+	driver := m.driver
+	return func() tea.Msg {
+		msgs, err := driver.MailInbox(context.Background(), false)
+		return mailInboxMsg{seq: seq, messages: msgs, err: err}
+	}
 }
 
 // fetchComments returns a Cmd that fetches comments for an issue.
 func (m Model) fetchComments(issueID string) tea.Cmd {
 	driver := m.driver
+	seq := m.reads.next(readComments, issueID)
 	return func() tea.Msg {
 		comments, err := driver.Comments(context.Background(), issueID)
-		return commentsMsg{issueID: issueID, comments: comments, err: err}
+		return commentsMsg{seq: seq, issueID: issueID, comments: comments, err: err}
 	}
 }
 
 // fetchIssueDetail returns a Cmd that fetches rich detail for an issue.
-func fetchIssueDetail(issueID string) tea.Cmd {
+func (m Model) fetchIssueDetail(issueID string) tea.Cmd {
+	seq := m.reads.next(readDetail, issueID)
 	return func() tea.Msg {
 		issue, err := data.FetchIssueDetail(issueID)
-		return issueDetailMsg{issueID: issueID, issue: issue, err: err}
+		return issueDetailMsg{seq: seq, issueID: issueID, issue: issue, err: err}
 	}
 }
 
-func (m Model) fetchCosts() tea.Msg {
-	costs, err := m.driver.Costs(context.Background())
-	return costsMsg{costs: costs, err: err}
+func (m Model) fetchCosts() tea.Cmd {
+	seq := m.reads.next(readCosts)
+	driver := m.driver
+	return func() tea.Msg {
+		costs, err := driver.Costs(context.Background())
+		return costsMsg{seq: seq, costs: costs, err: err}
+	}
 }
 
 // fetchActivity reads the recent-activity log. The log is a Gas Town artifact
 // on local disk (~/gt/.events.jsonl), so on any other backend this returns an
 // empty feed rather than silently stat-ing a path that cannot exist.
-func (m Model) fetchActivity() tea.Msg {
-	if !m.driver.Supports(gastown.FeatureActivityFeed) {
-		return activityMsg{}
+func (m Model) fetchActivity() tea.Cmd {
+	seq := m.reads.next(readActivity)
+	driver := m.driver
+	return func() tea.Msg {
+		if !driver.Supports(gastown.FeatureActivityFeed) {
+			return activityMsg{seq: seq}
+		}
+		path := gastown.EventsPath()
+		events, err := gastown.LoadRecentEvents(path, 20)
+		return activityMsg{seq: seq, events: events, err: err}
 	}
-	path := gastown.EventsPath()
-	events, err := gastown.LoadRecentEvents(path, 20)
-	return activityMsg{events: events, err: err}
 }
 
-func (m Model) fetchVitals() tea.Msg {
-	vitals, err := m.driver.Vitals(context.Background())
-	return vitalsMsg{vitals: vitals, err: err}
+func (m Model) fetchVitals() tea.Cmd {
+	seq := m.reads.next(readVitals)
+	driver := m.driver
+	return func() tea.Msg {
+		vitals, err := driver.Vitals(context.Background())
+		return vitalsMsg{seq: seq, vitals: vitals, err: err}
+	}
 }
 
 // fetchMoleculeDAG returns a Cmd that fetches molecule DAG and progress for an issue.
@@ -3968,13 +3594,14 @@ func (m Model) fetchMoleculeDAG(issueID string) tea.Cmd {
 		return nil // no molecules here; the section stays hidden
 	}
 	driver := m.driver
+	seq := m.reads.next(readMolecule, issueID)
 	return func() tea.Msg {
 		dag, dagErr := driver.MoleculeDAG(context.Background(), issueID)
 		if dagErr != nil {
-			return moleculeDAGMsg{issueID: issueID, err: dagErr}
+			return moleculeDAGMsg{seq: seq, issueID: issueID, err: dagErr}
 		}
 		progress, _ := driver.MoleculeProgress(context.Background(), issueID)
-		return moleculeDAGMsg{issueID: issueID, dag: dag, progress: progress}
+		return moleculeDAGMsg{seq: seq, issueID: issueID, dag: dag, progress: progress}
 	}
 }
 
