@@ -11,6 +11,10 @@ const (
 	readComments = "comments"
 	readDetail   = "detail"
 	readMolecule = "molecule"
+	readStatus   = "status"
+	readAgents   = "agents"
+	readDoctor   = "doctor"
+	readFormulas = "formulas"
 )
 
 // readSeq orders the background reads of each kind. Every read takes a number
@@ -56,13 +60,22 @@ func (r *readSeq) next(kind string, id ...string) uint64 {
 // records that nothing older may replace it. Unnumbered results (0) always
 // pass.
 func (r *readSeq) accept(seq uint64, kind string, id ...string) bool {
-	if r == nil || seq == 0 {
-		return true
-	}
-	key := readKey(kind, id)
-	if seq < r.applied[key] {
+	if r.overtaken(seq, kind, id...) {
 		return false
 	}
-	r.applied[key] = seq
+	if r != nil && seq != 0 {
+		r.applied[readKey(kind, id)] = seq
+	}
 	return true
+}
+
+// overtaken reports whether a later read has been shown already.
+func (r *readSeq) overtaken(seq uint64, kind string, id ...string) bool {
+	return r != nil && seq != 0 && seq < r.applied[readKey(kind, id)]
+}
+
+// superseded reports whether a later read has been started, for a result that
+// answers one request and must not answer the next one too.
+func (r *readSeq) superseded(seq uint64, kind string, id ...string) bool {
+	return r != nil && seq != 0 && seq < r.issued[readKey(kind, id)]
 }

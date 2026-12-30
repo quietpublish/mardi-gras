@@ -97,9 +97,6 @@ type Model struct {
 
 	// Toast notification
 	toast components.Toast
-	// pendingToasts holds what a background result had to say while a
-	// full-screen modal covered the toast row; they show once it closes.
-	pendingToasts []components.Toast
 
 	// reads orders the background reads (inbox, convoys, costs, ...) so an
 	// older reading never replaces a newer one. A pointer: the fetch Cmds are
@@ -135,6 +132,7 @@ type Model struct {
 	formulaPicking bool
 	formulaTarget  string
 	formulaMulti   []string
+	heldFormulas   *formulaListMsg // arrived while something had the keyboard
 
 	// Nudge input state
 	nudging     bool
@@ -442,9 +440,9 @@ func (m Model) WithSkippedLines(n int) Model {
 func (m Model) Init() tea.Cmd {
 	var agentPoll tea.Cmd
 	if m.orchestratorAvailable() {
-		agentPoll = m.pollGTStatus
+		agentPoll = m.pollGTStatus()
 	} else if m.inTmux {
-		agentPoll = pollTmuxAgentState
+		agentPoll = m.pollTmuxAgentState()
 	}
 	cmds := []tea.Cmd{
 		m.refreshTimer(m.refresh.tickGen),
@@ -454,7 +452,7 @@ func (m Model) Init() tea.Cmd {
 		cmds = append(cmds, headerShimmerCmd(), m.spinner.Tick)
 	}
 	if m.sourceMode == data.SourceCLI {
-		cmds = append(cmds, fetchCurrentIssue, fetchDoctorDiagnostics, fetchBeadsContext)
+		cmds = append(cmds, fetchCurrentIssue, m.fetchDoctorDiagnostics(), fetchBeadsContext)
 	}
 	if m.journal.busy {
 		cmds = append(cmds, checkJournalEnabled) // New marked the loop busy for this
@@ -478,9 +476,12 @@ func fetchCurrentIssue() tea.Msg {
 }
 
 // fetchDoctorDiagnostics runs bd doctor --agent --json in the background.
-func fetchDoctorDiagnostics() tea.Msg {
-	result, _ := data.FetchDoctorDiagnostics()
-	return doctorResultMsg{result: result}
+func (m Model) fetchDoctorDiagnostics() tea.Cmd {
+	seq := m.reads.next(readDoctor)
+	return func() tea.Msg {
+		result, _ := data.FetchDoctorDiagnostics()
+		return doctorResultMsg{seq: seq, result: result}
+	}
 }
 
 type beadsContextMsg struct {
@@ -723,10 +724,12 @@ type agentLaunchErrorMsg struct {
 }
 
 type agentStatusMsg struct {
+	seq          uint64 // order of the read (readSeq)
 	activeAgents map[string]string
 }
 
 type townStatusMsg struct {
+	seq    uint64 // order of the read (readSeq)
 	status *gastown.TownStatus
 	err    error
 }
@@ -743,6 +746,7 @@ type slingResultMsg struct {
 }
 
 type formulaListMsg struct {
+	seq      uint64 // order of the read (readSeq)
 	formulas []string
 	err      error
 }
@@ -951,6 +955,7 @@ type currentIssueMsg struct {
 
 // doctorResultMsg carries bd doctor --agent results from a background fetch.
 type doctorResultMsg struct {
+	seq    uint64 // order of the read (readSeq)
 	result *data.DoctorResult
 }
 
@@ -967,10 +972,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	next, cmd := m.update(msg)
 	nm, ok := next.(Model)
 	if ok {
-		// A result that came in behind a full-screen modal is told once the
-		// modal is gone.
 		var held tea.Cmd
-		nm, held = nm.showHeldToast()
+		nm, held = nm.openHeldPicker()
 		cmd = batchCmds(cmd, held)
 		next = nm
 	}
@@ -1554,7 +1557,7 @@ func (m Model) routePanelKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 		case m.showDoctor:
 			if str == "R" {
 				logAction("doctor panel refresh")
-				return m, fetchDoctorDiagnostics, true
+				return m, m.fetchDoctorDiagnostics(), true
 			}
 			keys = []string{"j", "k", "up", "down", "g", "G"}
 		case m.showChanges:
@@ -1718,7 +1721,7 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.doctorResult != nil {
 				m.doctor.SetResult(m.doctorResult)
 			}
-			return m, fetchDoctorDiagnostics
+			return m, m.fetchDoctorDiagnostics()
 		}
 		return m, nil
 
@@ -1870,9 +1873,10 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 		if m.inTmux {
+			seq := m.reads.next(readAgents)
 			return m, func() tea.Msg {
 				_ = agent.KillAgentWindow(issueID)
-				return agentStatusMsg{activeAgents: make(map[string]string)}
+				return agentStatusMsg{seq: seq, activeAgents: make(map[string]string)}
 			}
 		}
 		return m, nil
@@ -1890,11 +1894,7 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.parade.ClearSelection()
 			m.formulaMulti = ids
 			m.formulaTarget = ""
-			driver := m.driver
-			return m, func() tea.Msg {
-				formulas, err := driver.Formulas(context.Background())
-				return formulaListMsg{formulas: formulas, err: err}
-			}
+			return m, m.fetchFormulas()
 		}
 		// Single issue
 		issue := m.parade.SelectedIssue
@@ -1903,11 +1903,7 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		m.formulaTarget = issue.ID
 		m.formulaMulti = nil
-		driver := m.driver
-		return m, func() tea.Msg {
-			formulas, err := driver.Formulas(context.Background())
-			return formulaListMsg{formulas: formulas, err: err}
-		}
+		return m, m.fetchFormulas()
 
 	case "n":
 		if !m.orchestratorAvailable() {
@@ -2884,7 +2880,7 @@ func (m Model) handleRecoveryResult(msg recoveryResultMsg) (tea.Model, tea.Cmd) 
 	m.toast = toast
 
 	// Refresh Gas Town status after recovery
-	return m, tea.Batch(cmd, m.pollGTStatus)
+	return m, tea.Batch(cmd, m.pollGTStatus())
 }
 
 // diffIssues compares a fresh load against the issues on screen, marks the
@@ -3435,7 +3431,7 @@ func (m *Model) gatedPollAgentState() tea.Cmd {
 			// to its spinner instead of showing a stale error while retrying.
 			m.townStatusErr = nil
 			m.gasTown.SetStatusError(nil, "")
-			cmds = append(cmds, m.pollGTStatus)
+			cmds = append(cmds, m.pollGTStatus())
 		}
 		if cmd := m.gatedPollPatrolScan(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -3446,7 +3442,7 @@ func (m *Model) gatedPollAgentState() tea.Cmd {
 		return nil
 	}
 	if m.inTmux {
-		return pollTmuxAgentState
+		return m.pollTmuxAgentState()
 	}
 	return nil
 }
@@ -3501,18 +3497,35 @@ func (m Model) pollPatrolScan() tea.Msg {
 }
 
 // pollGTStatus fetches Gas Town status via the active driver.
-func (m Model) pollGTStatus() tea.Msg {
-	status, err := m.driver.Status(context.Background())
-	return townStatusMsg{status: status, err: err}
+func (m Model) pollGTStatus() tea.Cmd {
+	seq := m.reads.next(readStatus)
+	driver := m.driver
+	return func() tea.Msg {
+		status, err := driver.Status(context.Background())
+		return townStatusMsg{seq: seq, status: status, err: err}
+	}
 }
 
 // pollTmuxAgentState queries tmux for @mg_agent windows.
-func pollTmuxAgentState() tea.Msg {
-	agents, err := agent.ListAgentWindows()
-	if err != nil {
-		return agentStatusMsg{activeAgents: make(map[string]string)}
+func (m Model) pollTmuxAgentState() tea.Cmd {
+	seq := m.reads.next(readAgents)
+	return func() tea.Msg {
+		agents, err := agent.ListAgentWindows()
+		if err != nil {
+			agents = make(map[string]string)
+		}
+		return agentStatusMsg{seq: seq, activeAgents: agents}
 	}
-	return agentStatusMsg{activeAgents: agents}
+}
+
+// fetchFormulas returns a Cmd that lists the installed formulas for the picker.
+func (m Model) fetchFormulas() tea.Cmd {
+	seq := m.reads.next(readFormulas)
+	driver := m.driver
+	return func() tea.Msg {
+		formulas, err := driver.Formulas(context.Background())
+		return formulaListMsg{seq: seq, formulas: formulas, err: err}
+	}
 }
 
 // fetchConvoyList returns a Cmd that fetches convoy details via the active driver.
@@ -3751,13 +3764,13 @@ func (m Model) View() tea.View {
 	// One modal at a time, the same one update gives the keys to.
 	top := m.topModal()
 	if top == modalPalette {
-		return altView(m.palette.View())
+		return m.modalView(m.palette.View())
 	}
 
 	if top == modalHelp {
 		m.help.SetSize(m.width, m.height)
 		helpModal := m.help.View()
-		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, helpModal))
+		return m.modalView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, helpModal))
 	}
 
 	if top == modalEdit {
@@ -3769,7 +3782,7 @@ func (m Model) View() tea.View {
 		formHint := ui.HelpHint.Width(ui.OverlayInnerWidth(formWidth)).Render("tab next field · enter or ctrl+s save · esc cancel")
 		formContent := lipgloss.JoinVertical(lipgloss.Left, formTitle, "", formBody, "", formHint)
 		formBox := ui.OverlayBox(formContent, formWidth)
-		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, formBox))
+		return m.modalView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, formBox))
 	}
 
 	if top == modalCreate {
@@ -3779,7 +3792,7 @@ func (m Model) View() tea.View {
 		formHint := ui.HelpHint.Width(ui.OverlayInnerWidth(formWidth)).Render("tab next field · enter create · esc cancel")
 		formContent := lipgloss.JoinVertical(lipgloss.Left, formTitle, "", formBody, "", formHint)
 		formBox := ui.OverlayBox(formContent, formWidth)
-		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, formBox))
+		return m.modalView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, formBox))
 	}
 
 	if top == modalApproval {
@@ -3787,7 +3800,7 @@ func (m Model) View() tea.View {
 		adBody := m.approvalDialog.View()
 		adContent := lipgloss.JoinVertical(lipgloss.Left, adTitle, "", adBody)
 		adBox := ui.OverlayBox(adContent, m.width-8)
-		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, adBox))
+		return m.modalView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, adBox))
 	}
 
 	if top == modalDup {
@@ -3801,7 +3814,7 @@ func (m Model) View() tea.View {
 		ddHint := ui.HelpHint.Width(ddInner).Render("enter go to it · c create anyway\nl create + mark duplicate · esc cancel")
 		ddContent := lipgloss.JoinVertical(lipgloss.Left, ddTitle, "", ddBody, "", ddHint)
 		ddBox := ui.OverlayBox(ddContent, ddWidth)
-		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, ddBox))
+		return m.modalView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, ddBox))
 	}
 
 	if top == modalRecovery {
@@ -3811,7 +3824,7 @@ func (m Model) View() tea.View {
 		rdHint := ui.HelpHint.Width(ui.OverlayInnerWidth(rdWidth)).Render("enter to confirm  esc to cancel")
 		rdContent := lipgloss.JoinVertical(lipgloss.Left, rdTitle, "", rdBody, "", rdHint)
 		rdBox := ui.OverlayBox(rdContent, rdWidth)
-		return altView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, rdBox))
+		return m.modalView(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, rdBox))
 	}
 
 	return altView(screen)

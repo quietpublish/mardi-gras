@@ -94,55 +94,27 @@ func (m Model) updateBackground(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		model, cmd = m.handleResult(msg)
 	}
-	return m.holdToastBehindModal(model, cmd), cmd, true
+	return model, cmd, true
 }
 
-// coversToast reports whether something full-screen is open, so a toast set
-// now would expire before the user could see it. The text inputs are not
-// among these: they draw in the bottom bar and leave the toast row showing.
-func (m Model) coversToast() bool {
-	return m.topModal() != modalNone
-}
-
-// maxPendingToasts bounds what is held for a modal that stays open.
-const maxPendingToasts = 8
-
-// holdToastBehindModal keeps what a result had to say until it can be seen.
-// A handler that raised a toast while a full-screen modal was open gets the
-// toast moved to a queue and the one that was showing put back; the queue is
-// shown, one at a time, once the modal closes (showHeldToast).
-func (m Model) holdToastBehindModal(model tea.Model, _ tea.Cmd) tea.Model {
-	after, ok := model.(Model)
-	if !ok || !m.coversToast() {
-		return model
-	}
-	t := after.toast
-	if t.Message == "" || (t.Message == m.toast.Message && t.ExpiresAt.Equal(m.toast.ExpiresAt)) {
-		return model
-	}
-	after.toast = m.toast
-	if len(after.pendingToasts) < maxPendingToasts {
-		after.pendingToasts = append(append([]components.Toast(nil), after.pendingToasts...), t)
-	}
-	return after
-}
-
-// showHeldToast shows the oldest held toast once nothing covers the toast row
-// and the one showing has gone. The dismiss timer comes with it.
-func (m Model) showHeldToast() (Model, tea.Cmd) {
-	if len(m.pendingToasts) == 0 || m.coversToast() || m.toast.Active() {
+// openHeldPicker opens the formula picker for a list that arrived while a
+// dialog or a prompt had the keyboard, once nothing does.
+func (m Model) openHeldPicker() (Model, tea.Cmd) {
+	if m.heldFormulas == nil || m.topModal() != modalNone || m.typingInBar() {
 		return m, nil
 	}
-	held := m.pendingToasts[0]
-	m.pendingToasts = append([]components.Toast(nil), m.pendingToasts[1:]...)
-	toast, cmd := components.ShowToast(held.Message, held.Level, toastDuration)
-	m.toast = toast
-	return m, cmd
+	held := *m.heldFormulas
+	m.heldFormulas = nil
+	model, cmd := m.handleResult(held)
+	return model.(Model), cmd
 }
 
 // handleTownStatus absorbs an orchestrator status poll.
 func (m Model) handleTownStatus(msg townStatusMsg) (tea.Model, tea.Cmd) {
 	m.gtPollInFlight = false
+	if m.reads.overtaken(msg.seq, readStatus) {
+		return m, nil
+	}
 	if msg.err != nil {
 		// Record the failure so the panel can report it. Previously this
 		// error was dropped on the floor, and with no status to fall back
@@ -154,7 +126,7 @@ func (m Model) handleTownStatus(msg townStatusMsg) (tea.Model, tea.Cmd) {
 		m.gasTown.SetStatusError(msg.err, m.driver.Backend())
 		return m, nil
 	}
-	if msg.status != nil {
+	if msg.status != nil && m.reads.accept(msg.seq, readStatus) {
 		m.townStatusErr = nil
 		m.gasTown.SetStatusError(nil, "")
 		m.townStatus = msg.status
@@ -236,7 +208,9 @@ func (m Model) handleChangeIndicatorExpired() (tea.Model, tea.Cmd) {
 
 // handleAgentStatus absorbs a tmux agent poll.
 func (m Model) handleAgentStatus(msg agentStatusMsg) (tea.Model, tea.Cmd) {
-	m.setActiveAgents(msg.activeAgents)
+	if m.reads.accept(msg.seq, readAgents) {
+		m.setActiveAgents(msg.activeAgents)
+	}
 	return m, nil
 }
 
@@ -338,6 +312,9 @@ func (m Model) handleResult(msg tea.Msg) (tea.Model, tea.Cmd) {
 			label, m.gatedPollAgentState())
 
 	case formulaListMsg:
+		if m.reads.superseded(msg.seq, readFormulas) {
+			return m, nil // s was pressed again; that request's list answers
+		}
 		if msg.err != nil || len(msg.formulas) == 0 {
 			var slingCmd tea.Cmd
 			runtime := m.agentRuntime
@@ -368,18 +345,11 @@ func (m Model) handleResult(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// The picker's list is also the freshest installed-formula list.
 		m.jevFormula.formulas = msg.formulas
 		m.jevFormula.fetchedAt = m.jev.now()
-		// The list is not a reason to take the screen: with a dialog or a
-		// prompt open the user is typing there, and a picker opened over it
-		// would take their keys. Say so instead.
-		if m.coversToast() || m.inTextEntry() {
-			m.formulaTarget = ""
-			m.formulaMulti = nil
-			toast, toastCmd := components.ShowToast(
-				"Formula list ready \u2014 finish what you are doing, then pick again",
-				components.ToastInfo, toastDuration,
-			)
-			m.toast = toast
-			return m, toastCmd
+		// A picker opened over a dialog or a prompt would take the user's
+		// keys, so the list waits until that closes (openHeldPicker).
+		if m.topModal() != modalNone || m.typingInBar() {
+			m.heldFormulas = &msg
+			return m, nil
 		}
 		cmds := m.formulaPickerCommands(msg.formulas, m.formulaTarget)
 		m.formulaPicking = true
@@ -694,7 +664,7 @@ func (m Model) handleResult(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case doctorResultMsg:
-		if msg.result == nil {
+		if msg.result == nil || !m.reads.accept(msg.seq, readDoctor) {
 			return m, nil
 		}
 		m.doctorResult = msg.result
