@@ -2,7 +2,7 @@
 
 All notable changes to Mardi Gras are documented here. For full release details including binaries and install instructions, see the [Releases](https://github.com/quietpublish/mardi-gras/releases) page.
 
-## v0.37.1 (2026-12-29)
+## v0.37.1 (2026-12-30)
 
 A patch release: mg could lose track of its own answers. If a dialog was open when bd refused a write, the refusal vanished. A Codex approval could open over what you were typing and take your next `enter`. And the rig recovery dialog, once open, never closed. mg also says so now when it doesn't understand a setting.
 
