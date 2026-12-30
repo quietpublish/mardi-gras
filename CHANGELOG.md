@@ -2,6 +2,18 @@
 
 All notable changes to Mardi Gras are documented here. For full release details including binaries and install instructions, see the [Releases](https://github.com/quietpublish/mardi-gras/releases) page.
 
+## v0.37.1 (2026-12-30)
+
+A patch release: mg could lose track of its own answers. If a dialog was open when bd refused a write, the refusal vanished. A Codex approval could open over what you were typing and take your next `enter`. And the rig recovery dialog, once open, never closed. mg also says so now when it doesn't understand a setting.
+
+### Fixed
+- **No dialog opens over your typing** ([#200](https://github.com/quietpublish/mardi-gras/pull/200)). A Codex approval or a duplicate warning could open while you were typing a filter, comment or reply, so your next `enter` or `esc` answered it. An `enter` could approve a command you had never seen. Both now wait until the input closes.
+- **Results show while a dialog is open** ([#200](https://github.com/quietpublish/mardi-gras/pull/200)). With the palette, a form, a dialog or a text input open, the result of a write or an orchestrator action was dropped, so a refused write said nothing and a saved one didn't reload the list right away. mg now applies the result at once and shows its message on the bottom line, over the dialog.
+- **Older readings no longer replace newer ones** ([#200](https://github.com/quietpublish/mardi-gras/pull/200)). A slow read could put back what a newer one had already replaced, such as mail you had just archived. This covers mail, convoys, costs, comments, issue details, town status, agents and Doctor.
+- **Sling always names its issue** ([#200](https://github.com/quietpublish/mardi-gras/pull/200)). Pressing `s` on a second issue before the formula list arrived could send out a sling with no issue. The picker now opens once, for the last issue you chose.
+- **Rig recovery works** ([#201](https://github.com/quietpublish/mardi-gras/pull/201)). Since v0.10.0, no key closed the recovery dialog: `esc` didn't cancel, `enter` didn't recover, and you had to quit mg. Both keys now do what they say, so confirming really does release the orphaned issues and, unless you pick "Release only", re-sling them.
+- **A warning for settings mg doesn't accept** ([#198](https://github.com/quietpublish/mardi-gras/pull/198), [#199](https://github.com/quietpublish/mardi-gras/pull/199)). A value like `MG_CMD_TIMEOUT=60s` or `MG_JEV=0` was ignored without a word. mg now prints one line to stderr naming the setting and what it wants, then starts as before.
+
 ## v0.37.0 (2026-12-22)
 
 Ready for Beads 1.4, and a release that does what it shows. bd 1.4 refuses some schema changes until you choose how to make them, and mg now shows bd's own choices, with their risks, instead of rewording them. Codex sessions survive a restart. And an architecture audit found 17 places where mg did something other than what it showed: a key landing in a dialog you couldn't see, a panel taller than the screen, a write saying "exit status 1". All are fixed here. Thanks to [@KoscheiiB](https://github.com/KoscheiiB) for the Homebrew fix.
