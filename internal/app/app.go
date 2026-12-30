@@ -1029,6 +1029,19 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleDupDialogResult(result)
 	}
 
+	// Handle recovery dialog result. A second enter can land before the first
+	// one's result closes the dialog; only the first may run the recovery.
+	if result, ok := msg.(components.RecoveryDialogResult); ok {
+		if !m.recovering {
+			return m, nil
+		}
+		m.recovering = false
+		if result.Cancelled {
+			return m, nil
+		}
+		return m.executeRecovery(result)
+	}
+
 	// Handle edit form result
 	if result, ok := msg.(components.EditFormResult); ok {
 		m.editing = false
@@ -1468,13 +1481,6 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case views.RecoveryActionMsg:
 		return m.handleRecoveryAction(msg)
-
-	case components.RecoveryDialogResult:
-		if msg.Cancelled {
-			m.recovering = false
-			return m, nil
-		}
-		return m.executeRecovery(msg)
 
 	}
 
@@ -2835,8 +2841,6 @@ func (m Model) handleRecoveryAction(msg views.RecoveryActionMsg) (tea.Model, tea
 
 // executeRecovery runs the actual rig recovery after user confirms.
 func (m Model) executeRecovery(result components.RecoveryDialogResult) (tea.Model, tea.Cmd) {
-	m.recovering = false
-
 	toast, toastCmd := components.ShowToast(
 		fmt.Sprintf("Recovering rig %s (%d orphans)...", result.RigName, len(result.Orphans)),
 		components.ToastInfo, toastDuration,
@@ -2871,6 +2875,8 @@ func (m Model) handleRecoveryResult(msg recoveryResultMsg) (tea.Model, tea.Cmd) 
 	case released == 0:
 		toastType = components.ToastInfo
 		toastMsg = fmt.Sprintf("Rig %s: nothing to recover", msg.rigName)
+	case reslung == 0: // release only
+		toastMsg = fmt.Sprintf("Rig %s recovered: %d issues released", msg.rigName, released)
 	default:
 		toastMsg = fmt.Sprintf("Rig %s recovered: %d issues released + reslung",
 			msg.rigName, released)

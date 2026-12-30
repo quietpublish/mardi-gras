@@ -173,9 +173,12 @@ var barInputs = map[string]func(*Model){
 func tapKey(t *testing.T, m Model, s string) (Model, tea.Cmd) {
 	t.Helper()
 	k := tea.KeyPressMsg{}
-	if s == "esc" {
+	switch s {
+	case "esc":
 		k.Code = tea.KeyEscape
-	} else {
+	case "enter":
+		k.Code = tea.KeyEnter
+	default:
 		k.Code, k.Text = []rune(s)[0], s
 	}
 	model, cmd := m.Update(k)
