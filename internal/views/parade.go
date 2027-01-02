@@ -473,7 +473,22 @@ func (p *Parade) SelectedIssues() []*data.Issue {
 	return result
 }
 
-// SelectionCount returns the number of multi-selected issues.
+// SelectListed replaces the multi-selection with those of ids that are in the
+// list. SelectedIssues finds only listed issues, so a selection that lost its
+// last one would send the next key to the issue under the cursor.
+func (p *Parade) SelectListed(ids map[string]bool) {
+	p.Selected = nil
+	for _, item := range p.Items {
+		if item.Issue == nil || !ids[item.Issue.ID] {
+			continue
+		}
+		if p.Selected == nil {
+			p.Selected = make(map[string]bool)
+		}
+		p.Selected[item.Issue.ID] = true
+	}
+}
+
 // VisibleIssues returns the number of issue rows currently in the parade
 // (section headers and footers excluded). Used for the filter match count.
 func (p *Parade) VisibleIssues() int {
@@ -486,8 +501,10 @@ func (p *Parade) VisibleIssues() int {
 	return n
 }
 
+// SelectionCount returns the number of multi-selected issues in the list: the
+// ones a key would act on, not any that a fold has since hidden.
 func (p *Parade) SelectionCount() int {
-	return len(p.Selected)
+	return len(p.SelectedIssues())
 }
 
 // SetSize updates the available dimensions.

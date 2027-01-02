@@ -140,10 +140,13 @@ type Model struct {
 	nudgeTarget string
 
 	// Sling target prompt (Gas City dispatch needs an explicit target agent)
-	slingTargeting     bool
-	slingTargetInput   textinput.Model
-	slingTargetIDs     []string
-	slingTargetFormula string
+	slingTargeting   bool
+	slingTargetInput textinput.Model
+	slingTargetIDs   []string
+	// slingTargetSelection is set when the IDs are a multi-selection, even of
+	// one issue, so the answer is reported and retried as one.
+	slingTargetSelection bool
+	slingTargetFormula   string
 
 	// Quick-action input state (comment, note, assign, label, link)
 	qaMode  string // "comment", "note", "assign", "label", "link"
@@ -758,8 +761,9 @@ type unslingResultMsg struct {
 
 type multiSlingResultMsg struct {
 	count   int
+	ids     []string
 	formula string
-	err     error
+	failed  []bulkFailure
 }
 
 // slingWithRuntime dispatches via `gt sling`, passing `--agent codex` when
@@ -774,21 +778,23 @@ func slingWithRuntime(driver gastown.Driver, id string, runtime agent.Runtime) e
 	return driver.Sling(context.Background(), req)
 }
 
-// slingMultipleWithRuntime is the bulk variant of slingWithRuntime.
-func slingMultipleWithRuntime(driver gastown.Driver, ids []string, runtime agent.Runtime) error {
-	req := gastown.SlingRequest{IssueIDs: ids}
+// slingMultipleWithRuntime is the bulk variant of slingWithRuntime. It tries
+// every issue and returns the ones that failed.
+func slingMultipleWithRuntime(driver gastown.Driver, ids []string, runtime agent.Runtime) []bulkFailure {
+	var req gastown.SlingRequest
 	if runtime == agent.RuntimeCodex {
 		req.Agent = "codex"
 	}
-	return driver.Sling(context.Background(), req)
+	return slingEach(driver, ids, req)
 }
 
 // openSlingTarget opens the target-agent prompt for a Gas City sling. Gas City
 // requires an explicit target (unlike gt's auto-pick), so dispatch on the `gc`
 // backend routes through here to collect one before slinging.
-func (m Model) openSlingTarget(ids []string, formula string) (tea.Model, tea.Cmd) {
+func (m Model) openSlingTarget(ids []string, formula string, selection bool) (tea.Model, tea.Cmd) {
 	m.slingTargeting = true
 	m.slingTargetIDs = ids
+	m.slingTargetSelection = selection
 	m.slingTargetFormula = formula
 	m.slingTargetInput = textinput.New()
 	m.slingTargetInput.Prompt = ui.InputPrompt.Render("sling to> ")
@@ -929,6 +935,11 @@ type mutateResultMsg struct {
 	claimedID string // non-empty when --claim-next claimed a follow-up issue
 	createdID string // non-empty when the mutation created this issue
 	warn      string // the mutation succeeded, but with this caveat
+
+	// Set when a multi-selection had issues fail: every issue of the
+	// selection, and the ones that failed.
+	ids    []string
+	failed []bulkFailure
 }
 
 // pruneResultMsg is sent when a bd prune invocation completes.
@@ -1072,17 +1083,17 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.formulaTarget = ""
 				// Gas City needs a target agent — prompt, carrying the formula.
 				if driver.Backend() == "gascity" {
-					return m.openSlingTarget(ids, formula)
+					return m.openSlingTarget(ids, formula, true)
 				}
 				return m, func() tea.Msg {
-					err := driver.Sling(context.Background(), gastown.SlingRequest{IssueIDs: ids, Formula: formula})
-					return multiSlingResultMsg{count: len(ids), formula: formula, err: err}
+					failed := slingEach(driver, ids, gastown.SlingRequest{Formula: formula})
+					return multiSlingResultMsg{count: len(ids), ids: ids, formula: formula, failed: failed}
 				}
 			}
 			issueID := m.formulaTarget
 			m.formulaTarget = ""
 			if driver.Backend() == "gascity" {
-				return m.openSlingTarget([]string{issueID}, formula)
+				return m.openSlingTarget([]string{issueID}, formula, false)
 			}
 			return m, func() tea.Msg {
 				err := driver.Sling(context.Background(), gastown.SlingRequest{IssueIDs: []string{issueID}, Formula: formula})
@@ -1210,6 +1221,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.slingTargeting = false
 				m.slingTargetIDs = nil
 				m.slingTargetFormula = ""
+				m.slingTargetSelection = false
 				return m, nil
 			case "enter":
 				target := strings.TrimSpace(m.slingTargetInput.Value())
@@ -1219,17 +1231,20 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.slingTargeting = false
 				ids := m.slingTargetIDs
 				formula := m.slingTargetFormula
+				selection := m.slingTargetSelection
 				m.slingTargetIDs = nil
 				m.slingTargetFormula = ""
+				m.slingTargetSelection = false
 				driver := m.driver
 				return m, func() tea.Msg {
-					err := driver.Sling(context.Background(), gastown.SlingRequest{
-						IssueIDs: ids, Target: target, Formula: formula,
-					})
-					if len(ids) == 1 {
+					if !selection {
+						err := driver.Sling(context.Background(), gastown.SlingRequest{
+							IssueIDs: ids, Target: target, Formula: formula,
+						})
 						return slingResultMsg{issueID: ids[0], formula: formula, err: err}
 					}
-					return multiSlingResultMsg{count: len(ids), formula: formula, err: err}
+					failed := slingEach(driver, ids, gastown.SlingRequest{Target: target, Formula: formula})
+					return multiSlingResultMsg{count: len(ids), ids: ids, formula: formula, failed: failed}
 				}
 			}
 		}
@@ -1773,7 +1788,9 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// (single or multi), then sling through the target prompt.
 		if m.driver.Backend() == "gascity" {
 			var ids []string
+			multi := false
 			if selected := m.parade.SelectedIssues(); len(selected) > 0 {
+				multi = true
 				ids = make([]string, len(selected))
 				for i, iss := range selected {
 					ids[i] = iss.ID
@@ -1785,7 +1802,7 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if len(ids) == 0 {
 				return m, nil
 			}
-			return m.openSlingTarget(ids, "")
+			return m.openSlingTarget(ids, "", multi)
 		}
 
 		// Multi-sling with Gas Town
@@ -1798,8 +1815,8 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			runtime := m.agentRuntime
 			driver := m.driver
 			return m, func() tea.Msg {
-				err := slingMultipleWithRuntime(driver, ids, runtime)
-				return multiSlingResultMsg{count: len(ids), err: err}
+				failed := slingMultipleWithRuntime(driver, ids, runtime)
+				return multiSlingResultMsg{count: len(ids), ids: ids, failed: failed}
 			}
 		}
 
@@ -2120,24 +2137,11 @@ func (m Model) quickAction(status data.Status, label string) (tea.Model, tea.Cmd
 	}
 	// Bulk mode: apply to all selected issues
 	if selected := m.parade.SelectedIssues(); len(selected) > 0 {
-		issues := selected
-		count := len(issues)
+		issues := snapshotSelection(selected)
 		m.parade.ClearSelection()
-		return m, func() tea.Msg {
-			var lastErr error
-			for _, iss := range issues {
-				if iss.Status != status {
-					if err := data.SetStatus(iss.ID, iss.Status, status); err != nil {
-						lastErr = err
-					}
-				}
-			}
-			return mutateResultMsg{
-				issueID: fmt.Sprintf("%d issues", count),
-				action:  label,
-				err:     lastErr,
-			}
-		}
+		return m, bulkMutateCmd(label, issues,
+			func(iss bulkIssue) bool { return iss.status == status },
+			func(iss bulkIssue) error { return data.SetStatus(iss.id, iss.status, status) })
 	}
 
 	issue := m.parade.SelectedIssue
@@ -2170,24 +2174,11 @@ func (m Model) closeSelectedIssue() (tea.Model, tea.Cmd) {
 	}
 	// Bulk mode
 	if selected := m.parade.SelectedIssues(); len(selected) > 0 {
-		issues := selected
-		count := len(issues)
+		issues := snapshotSelection(selected)
 		m.parade.ClearSelection()
-		return m, func() tea.Msg {
-			var lastErr error
-			for _, iss := range issues {
-				if iss.Status != data.StatusClosed {
-					if err := data.CloseIssue(iss.ID); err != nil {
-						lastErr = err
-					}
-				}
-			}
-			return mutateResultMsg{
-				issueID: fmt.Sprintf("%d issues", count),
-				action:  "closed",
-				err:     lastErr,
-			}
-		}
+		return m, bulkMutateCmd("closed", issues,
+			func(iss bulkIssue) bool { return iss.status == data.StatusClosed },
+			func(iss bulkIssue) error { return data.CloseIssue(iss.id) })
 	}
 
 	issue := m.parade.SelectedIssue
@@ -2343,25 +2334,12 @@ func (m Model) setPriority(priority data.Priority) (tea.Model, tea.Cmd) {
 	}
 	// Bulk mode
 	if selected := m.parade.SelectedIssues(); len(selected) > 0 {
-		issues := selected
-		count := len(issues)
+		issues := snapshotSelection(selected)
 		label := fmt.Sprintf("P%d", priority)
 		m.parade.ClearSelection()
-		return m, func() tea.Msg {
-			var lastErr error
-			for _, iss := range issues {
-				if iss.Priority != priority {
-					if err := data.SetPriority(iss.ID, priority); err != nil {
-						lastErr = err
-					}
-				}
-			}
-			return mutateResultMsg{
-				issueID: fmt.Sprintf("%d issues", count),
-				action:  label,
-				err:     lastErr,
-			}
-		}
+		return m, bulkMutateCmd(label, issues,
+			func(iss bulkIssue) bool { return iss.priority == priority },
+			func(iss bulkIssue) error { return data.SetPriority(iss.id, priority) })
 	}
 
 	issue := m.parade.SelectedIssue
@@ -3156,6 +3134,7 @@ func (m *Model) rebuildParade() {
 	}
 	oldShowClosed := m.parade.ShowClosed
 	oldCollapsed := m.parade.Collapsed
+	oldPicked := m.parade.Selected
 
 	paradeW := m.parade.Width
 	bodyH := m.parade.Height
@@ -3217,6 +3196,10 @@ func (m *Model) rebuildParade() {
 		m.restoreParadeSelection(m.pendingSelectID)
 		m.pendingSelectID = ""
 	}
+	// The multi-selection outlives the rebuild too. Dropping it here lost the
+	// failures a bulk key had just selected again to the reload that followed,
+	// and the same key then changed the issue under the cursor.
+	m.parade.SelectListed(oldPicked)
 
 	// Propagate change indicators to parade
 	m.parade.ChangedIDs = m.changedSet()
@@ -3696,7 +3679,7 @@ func (m Model) View() tea.View {
 	inputBarStyle := lipgloss.NewStyle().Padding(0, 1).Width(m.width)
 	var bottomBar string
 	switch {
-	case m.parade.SelectionCount() > 0:
+	case m.parade.SelectionCount() > 0 && !m.typingInBar():
 		bottomBar = components.BulkFooter(m.width, m.parade.SelectionCount(), m.orchestratorAvailable())
 	case m.nudging:
 		bottomBar = inputBarStyle.Render(m.nudgeInput.View())

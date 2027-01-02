@@ -79,6 +79,8 @@ The `y`, `t` and `l` prompts complete from the backlog: known assignees, labels 
 | `s`           | Pick formula and sling all selected |
 | `C`           | Create a convoy from all selected   |
 
+The status, priority and sling keys try each selected issue on its own, so one that fails does not stop the ones after it. A selection of one issue counts as a selection. An issue mg already shows with the status or priority asked for counts as done. When some fail, one message gives how many of the selection were not done and names them by ID, then the reason (the first one if they differ). An issue that changed elsewhere is said to have changed elsewhere, and only that one. If bd refused any over a schema change, the message points to `D`, which shows the refusal. The issues that were not done, and only those, are selected again, so pressing the same key retries just them. A selection lasts through reloads; an issue that leaves the list leaves the selection too. If you have selected something else by the time the answer arrives, that selection is left alone, and an issue no longer in the list is not selected again. Sent to agents, the issues that went out show as soon as the answer arrives.
+
 ## Detail Pane
 
 | Key          | Action                     |
