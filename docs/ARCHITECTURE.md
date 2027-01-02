@@ -298,7 +298,7 @@ The main messages:
 | `slingResultMsg` | Show toast, reload file |
 | `formulaListMsg` | Open the formula picker, once no modal or input is open |
 | `unslingResultMsg` | Show toast, reload file |
-| `multiSlingResultMsg` | Show toast, reload file |
+| `multiSlingResultMsg` | Show toast; any issues that failed are reported by ID and selected again (see Multi-select failures), agent state is polled when some went out |
 | `nudgeResultMsg` | Show toast |
 | `handoffResultMsg` | Show toast, refresh status |
 | `decommissionResultMsg` | Show toast, refresh status |
@@ -366,13 +366,15 @@ The main messages:
 | [Confetti, if celebrating]           |  overlaid
 ```
 
-Two details are easy to get wrong. First, the toast is **not** an overlay — it takes over the one-row divider between the body and the footer, so key hints stay visible while a toast shows. `Toast.View` therefore collapses the message to a single line and truncates it with `fitToastLine`; it does not wrap, which is what used to push the layout down a row on long messages. Second, the bottom row is a switch, not a stack: a bulk-selection bar, the nudge / sling-target / quick-action / mail / convoy / codex-reply input, the filter bar (with a right-aligned `N/M match` count), or the footer — whichever applies, in that order.
+Two details are easy to get wrong. First, the toast is **not** an overlay — it takes over the one-row divider between the body and the footer, so key hints stay visible while a toast shows. `Toast.View` therefore collapses the message to a single line and truncates it with `fitToastLine`; it does not wrap, which is what used to push the layout down a row on long messages. Second, the bottom row is a switch, not a stack: an input being typed in (nudge / sling-target / quick-action / mail / convoy / codex-reply / filter), a bulk-selection bar, an applied filter (with a right-aligned `N/M match` count), or the footer — whichever applies, in that order.
 
 The `LayoutWide` preset drops the right panel and gives the parade the full width; `LayoutGasTown` opens the orchestrator panel alongside the parade.
 
 ### Sub-models
 
 **`views.Parade`** — Maintains a flat `[]ParadeItem` list (headers + issue rows + footers), a cursor position, and scroll offset. Renders each parade group with decorated borders. Navigation methods (`MoveUp`, `MoveDown`) skip non-selectable items. Supports multi-select (`selectedIDs` set) for bulk operations.
+
+**Multi-select failures** (`internal/app/bulk.go`) — A key over a multi-selection (`1 2 3 ! @ # $ a s`, on both orchestrators) clears the selection, snapshots the issues, and tries each one on its own: `bulkMutateCmd` for bd writes, `slingEach` for dispatch (one `Driver.Sling` request per issue, so a failure never stops the rest). With nothing failed the answer is the same `mutateResultMsg` / `multiSlingResultMsg` as always. Otherwise the result carries `ids` and `failed`, and `Model.bulkFailed` shows one toast (count, IDs, then the reason; changed-elsewhere issues named apart; `press D` when bd refused a schema change, with the refusal kept for `D`), selects the failed issues again if the selection is still empty and they are still listed, reloads what did go through, and polls agent state after a partial sling. `rebuildParade` carries the multi-selection across reloads (`Parade.SelectListed`), without which the reload after the write would clear it, and a reload's own toasts give way to one that reports a failure (`toastReportsFailure`). Results are handled in `updateBackground`, and an open input draws ahead of the bulk bar, so an answer neither closes nor hides a prompt the user is typing in. A selection of one issue takes the same path, including the Gas City target prompt (`slingTargetSelection`).
 
 **`views.Detail`** — Wraps a `viewport.Model` (from bubbles) for scrollable content. Renders the selected issue's metadata, description, notes, due dates, full dependency breakdown (blocking/resolved/missing/non-blocking/reverse), comments/timeline, and molecule DAG visualization.
 

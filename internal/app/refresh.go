@@ -225,6 +225,14 @@ func (m Model) handleRefreshResult(msg refreshResultMsg) (tea.Model, tea.Cmd) {
 	return m.Update(msg.msg)
 }
 
+// toastReportsFailure reports whether the toast on screen says something went
+// wrong. A reload's own news must not replace it: the reload right after a
+// partly failed bulk write would hide which issues failed.
+func (m *Model) toastReportsFailure() bool {
+	return m.toast.Active() &&
+		(m.toast.Level == components.ToastWarn || m.toast.Level == components.ToastError)
+}
+
 // applyIssues installs a freshly loaded issue set: change indicators, the
 // parade rebuild, selection, and the detail refetches that depend on them.
 // It returns the Cmds the update produced and the IDs of every issue that
@@ -233,7 +241,7 @@ func (m Model) handleRefreshResult(msg refreshResultMsg) (tea.Model, tea.Cmd) {
 func (m *Model) applyIssues(msg data.FileChangedMsg) (cmds []tea.Cmd, touched []string) {
 
 	// Warn if malformed issues were skipped
-	if msg.Skipped > 0 {
+	if msg.Skipped > 0 && !m.toastReportsFailure() {
 		toast, toastCmd := components.ShowToast(
 			fmt.Sprintf("Skipped %d malformed issue(s)", msg.Skipped),
 			components.ToastWarn, toastDuration,
@@ -272,12 +280,14 @@ func (m *Model) applyIssues(msg data.FileChangedMsg) (cmds []tea.Cmd, touched []
 		lostID := m.lostIssueID
 		m.selectionLost = false
 		m.lostIssueID = ""
-		toast, toastCmd := components.ShowToast(
-			fmt.Sprintf("Issue %s removed — moved to next", lostID),
-			components.ToastInfo, toastDuration,
-		)
-		m.toast = toast
-		cmds = append(cmds, toastCmd)
+		if !m.toastReportsFailure() {
+			toast, toastCmd := components.ShowToast(
+				fmt.Sprintf("Issue %s removed — moved to next", lostID),
+				components.ToastInfo, toastDuration,
+			)
+			m.toast = toast
+			cmds = append(cmds, toastCmd)
+		}
 	}
 	m.recomputeVelocity()
 	cmds = append(cmds, m.detailFetchBatch()...)

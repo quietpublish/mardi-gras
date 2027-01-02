@@ -322,8 +322,8 @@ func (m Model) handleResult(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.formulaMulti != nil {
 				ids := m.formulaMulti
 				slingCmd = func() tea.Msg {
-					err := slingMultipleWithRuntime(driver, ids, runtime)
-					return multiSlingResultMsg{count: len(ids), err: err}
+					failed := slingMultipleWithRuntime(driver, ids, runtime)
+					return multiSlingResultMsg{count: len(ids), ids: ids, failed: failed}
 				}
 			} else {
 				issueID := m.formulaTarget
@@ -364,11 +364,14 @@ func (m Model) handleResult(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.gatedPollAgentState())
 
 	case multiSlingResultMsg:
+		if len(msg.failed) > 0 {
+			return m.bulkFailed(bulkReport{action: "slung", ids: msg.ids, failed: msg.failed, sling: true})
+		}
 		label := fmt.Sprintf("Slung %d issues", msg.count)
 		if msg.formula != "" {
 			label = fmt.Sprintf("Slung %d issues with %s formula", msg.count, msg.formula)
 		}
-		return m.toastResult(msg.err, "Multi-sling failed", label, m.gatedPollAgentState())
+		return m.toastResult(nil, "", label, m.gatedPollAgentState())
 
 	case nudgeResultMsg:
 		label := fmt.Sprintf("Nudged %s", msg.target)
@@ -598,6 +601,9 @@ func (m Model) handleResult(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(toastCmd, refresh)
 
 	case mutateResultMsg:
+		if len(msg.failed) > 0 {
+			return m.bulkFailed(bulkReport{action: msg.action, ids: msg.ids, failed: msg.failed})
+		}
 		if errors.Is(msg.err, data.ErrChangedElsewhere) {
 			// bd's guard caught a change mg never saw, so nothing was written.
 			// Show the issue as it is now rather than an error to retry.

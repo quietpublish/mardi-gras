@@ -276,6 +276,24 @@ func (m *Model) refreshAfterMutation(ownID string) tea.Cmd {
 	return tea.Batch(refresh, m.journalCall(m.probeJournal()))
 }
 
+// refreshAfterBulk is refreshAfterMutation for a write to several issues: each
+// of them is remembered as mg's own.
+func (m *Model) refreshAfterBulk(written []string) tea.Cmd {
+	if len(written) > 1 && m.journal.follower.Live() && m.usingCLI() {
+		if m.journal.own == nil {
+			m.journal.own = make(map[string]time.Time)
+		}
+		for _, id := range written[1:] {
+			m.journal.own[id] = time.Now()
+		}
+	}
+	first := ""
+	if len(written) > 0 {
+		first = written[0]
+	}
+	return m.refreshAfterMutation(first)
+}
+
 func (m Model) handleJournalTick(msg journalTickMsg) (tea.Model, tea.Cmd) {
 	if msg.gen != m.journal.gen || m.journal.busy {
 		return m, nil
