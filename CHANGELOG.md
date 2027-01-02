@@ -2,6 +2,16 @@
 
 All notable changes to Mardi Gras are documented here. For full release details including binaries and install instructions, see the [Releases](https://github.com/quietpublish/mardi-gras/releases) page.
 
+## v0.37.2 (2027-01-02)
+
+A patch release for acting on several issues at once. If some of them failed, mg didn't say which, and you had to find them again yourself. Now it names them and keeps them selected.
+
+### Fixed
+- **Bulk actions name what failed** ([#203](https://github.com/quietpublish/mardi-gras/pull/203)). With several issues selected, a status, priority or sling key that partly failed showed one error as if it covered them all. mg now says, for example, "2 of 5 not done: mg-102, mg-104", followed by the reason. Those issues stay selected, so pressing the same key again retries just them.
+- **A bulk sling tries every issue** ([#203](https://github.com/quietpublish/mardi-gras/pull/203)). It stopped at the first failure without saying what had already gone out. If a sling timed out, check whether its agent started before you retry: retrying can send the issue twice.
+- **Your selection survives a reload** ([#203](https://github.com/quietpublish/mardi-gras/pull/203)). A background refresh could clear the issues you had picked while you were still picking them. Issues that leave the list are dropped from the selection.
+- **The palette opens Gas Town where you can see it** ([#204](https://github.com/quietpublish/mardi-gras/pull/204)). With Doctor, Recent changes or the Codex transcript open, "Toggle Gas Town" and "Cycle layout" opened the panel behind the one on screen, so nothing seemed to happen.
+
 ## v0.37.1 (2026-12-30)
 
 A patch release: mg could lose track of its own answers. If a dialog was open when bd refused a write, the refusal vanished. A Codex approval could open over what you were typing and take your next `enter`. And the rig recovery dialog, once open, never closed. mg also says so now when it doesn't understand a setting.
