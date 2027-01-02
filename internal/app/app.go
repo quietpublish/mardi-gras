@@ -548,7 +548,8 @@ func (m Model) gasTownLoading() bool {
 	return m.showGasTown && m.townStatus == nil && m.townStatusErr == nil && m.orchestratorAvailable()
 }
 
-// activateGasTown shows the Gas Town panel and schedules its data refreshes.
+// activateGasTown shows the Gas Town panel in place of whichever panel is open,
+// and schedules its data refreshes.
 func (m *Model) activateGasTown() tea.Cmd {
 	if !m.orchestratorAvailable() {
 		return nil
@@ -556,6 +557,10 @@ func (m *Model) activateGasTown() tea.Cmd {
 
 	m.showGasTown = true
 	m.showProblems = false
+	m.showDoctor = false
+	m.showChanges = false
+	m.showCodex = false
+	m.dismissCodexReply()
 	m.gasTown.SetStatus(m.townStatus, m.gtEnv)
 
 	cmds := []tea.Cmd{
@@ -1692,16 +1697,12 @@ func (m Model) handleGlobalKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if !m.orchestratorAvailable() {
 			return m.needsOrchestrator("ctrl+g")
 		}
-		m.showGasTown = !m.showGasTown
 		if m.showGasTown {
-			m.showDoctor = false
-			m.showChanges = false
-			m.showCodex = false
-			m.dismissCodexReply()
-			cmd := m.activateGasTown()
-			return m, cmd
+			m.showGasTown = false
+			return m, nil
 		}
-		return m, nil
+		cmd := m.activateGasTown()
+		return m, cmd
 
 	case "p":
 		if !m.orchestratorAvailable() {
@@ -2565,15 +2566,7 @@ func (m Model) executePaletteAction(action components.PaletteAction) (tea.Model,
 		m.createForm = components.NewCreateFormWithGT(ui.OverlayInnerWidth(m.formBoxWidth()), m.height)
 		return m, m.createForm.Init()
 	case components.ActionToggleGasTown:
-		if !m.orchestratorAvailable() {
-			return m, nil
-		}
-		m.showGasTown = !m.showGasTown
-		if m.showGasTown {
-			cmd := m.activateGasTown()
-			return m, cmd
-		}
-		return m, nil
+		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
 	case components.ActionCreateConvoy:
 		return m.handleGlobalKey(tea.KeyPressMsg{Code: 'C', Text: "C"})
 	case components.ActionCascadeClose:
